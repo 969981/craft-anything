@@ -51,8 +51,13 @@ Only the Essentials toolset is listed at first: call list_toolsets and enable_to
 Keep the investigation memory current (core_brief_write, core_plan_update, core_hypothesis_record, core_finding_record with evidence ids, core_handoff_write at the end of each turn). \
 Cite evidence ids, separate observations from inferences, and record open questions as unknowns. \
 Tools that run code or change a device need the user's approval. \
-In Clean room (Deep mode off) only the tools that work from outside are listed: nothing inside a target is read, and a refused tool says how to turn Deep mode on. \
-Tools that read inside a target are not listed there; turn on Deep mode to list them (enable_toolset is not needed; the enabled toolsets stay as they are).";
+In Clean room (Deep mode off) the tools that work from outside are listed, and so is core_target_open as the one entry point: nothing inside a target is read, and a refused tool says how to turn Deep mode on. \
+Calling core_target_open there explains how to turn Deep mode on; every other tool that reads inside a target is not listed (enable_toolset is not needed; the enabled toolsets stay as they are).";
+
+/// The one deep-only tool Clean room still lists: without opening a target an agent can discover
+/// nothing else. Listing it does not let it run — the engine's clean-room gate still refuses the
+/// call and says how to turn Deep mode on.
+const CLEAN_ROOM_ENTRY_TOOL: &str = "core_target_open";
 
 /// Server options.
 #[derive(Debug, Clone)]
@@ -423,13 +428,14 @@ impl Server {
     }
 
     /// Whether a tool is on this connection's list: its toolset is shown and, in Clean room, it's
-    /// one Clean room runs (the rest would only be refused). In restricted mode, tools that act on
-    /// the machine or reach the network without allowance are omitted.
+    /// one Clean room runs (the rest would only be refused), apart from [`CLEAN_ROOM_ENTRY_TOOL`],
+    /// which stays discoverable so an agent can ask to open something. In restricted mode, tools
+    /// that act on the machine or reach the network without allowance are omitted.
     fn listed(&self, s: &craft_anything_engine::ToolSpec, clean: bool) -> bool {
         if self.restricted_refusal(s.id).is_some() {
             return false;
         }
-        self.visible(s.toolset) && (!clean || craft_anything_engine::clean_room::allows(s.id))
+        self.visible(s.toolset) && (!clean || craft_anything_engine::clean_room::allows(s.id) || s.id == CLEAN_ROOM_ENTRY_TOOL)
     }
 
     fn tools_list(&self) -> Value {

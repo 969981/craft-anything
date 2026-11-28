@@ -88,7 +88,7 @@ fn enabling_a_toolset_counts_the_tools_listed() {
     let mut session = craft_anything_engine::testing::session();
     session.settings.deep_mode = false;
     let engine = Arc::new(Engine::new(session));
-    let runs = engine.registry().all().iter().filter(|s| craft_anything_engine::clean_room::allows(s.id)).count();
+    let runs = engine.registry().all().iter().filter(|s| craft_anything_engine::clean_room::allows(s.id) || s.id == CLEAN_ROOM_ENTRY_TOOL).count();
     let buf = Buf::default();
     serve(engine, ServerOptions::default(), std::io::Cursor::new(input.into_bytes()), Box::new(buf.clone())).unwrap();
     let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -96,11 +96,10 @@ fn enabling_a_toolset_counts_the_tools_listed() {
     assert_eq!(enabled["result"]["visible_tools"], json!(runs), "{enabled}");
 }
 
-/// In Clean room the deep-only tools are absent from tools/list. Following the server's own
-/// instructions still names one, so the call must answer with the typed Deep-mode refusal rather
-/// than looking like an unknown tool; an id that exists nowhere keeps its unknown-tool error.
+/// The entry point stays in the Clean-room schema so an agent can discover it, but its call is
+/// still refused with the typed Deep-mode refusal; an id that exists nowhere still looks unknown.
 #[test]
-fn clean_room_hides_deep_tools_and_explains_how_to_list_them() {
+fn clean_room_lists_the_entry_point_and_refuses_its_call() {
     let mut session = craft_anything_engine::testing::session();
     session.settings.deep_mode = false;
     let engine = Arc::new(Engine::new(session));
@@ -117,7 +116,7 @@ fn clean_room_hides_deep_tools_and_explains_how_to_list_them() {
     let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
 
     let names = tool_names(&response(&out, 1));
-    assert!(!names.contains(&"core_target_open".to_string()), "{names:?}");
+    assert!(names.contains(&"core_target_open".to_string()), "{names:?}");
     assert!(names.contains(&"core_target_close".to_string()), "{names:?}");
 
     let r = response(&out, 2);
@@ -140,30 +139,56 @@ fn clean_room_hides_deep_tools_and_explains_how_to_list_them() {
     assert!(unknown_error["error"].get("details").is_none(), "{unknown_error}");
 }
 
-/// The instructions tell the agent to open a target; in Clean room they must also say why that
-/// tool is absent and that Deep mode, not another toolset, is what lists it.
+/// The instructions tell the agent to open a target; in Clean room they must say the entry point
+/// is listed, that its call explains Deep mode, and that the other deep-only tools stay unlisted.
 #[test]
 fn initialize_explains_clean_room_listing() {
     let out = run(&[req(1, "initialize", json!({"protocolVersion": PROTOCOL_VERSIONS[0], "clientInfo": {"name": "t", "version": "1"}}))]);
     let init = response(&out, 1);
     let text = init["result"]["instructions"].as_str().unwrap();
-    assert!(text.contains("not listed"), "{text}");
-    assert!(text.contains("Deep mode to list them"), "{text}");
+    assert!(text.contains("core_target_open as the one entry point"), "{text}");
+    assert!(text.contains("Calling core_target_open there explains how to turn Deep mode on"), "{text}");
+    assert!(text.contains("every other tool that reads inside a target is not listed"), "{text}");
     assert!(text.contains("enable_toolset is not needed"), "{text}");
 }
 
-/// Turning on Deep mode lists the tools that read inside a target without changing the toolsets.
+/// Turning on Deep mode lists the tools that read inside a target and lets the entry point run.
 #[test]
-fn deep_mode_lists_tools_that_read_inside_a_target() {
+fn deep_mode_lists_and_runs_the_entry_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.md");
+    std::fs::write(&path, b"# Project notes\n").unwrap();
     let mut session = craft_anything_engine::testing::session();
     session.settings.deep_mode = true;
     let engine = Arc::new(Engine::new(session));
+    let input: String =
+        [req(1, "tools/list", json!({})), req(2, "tools/call", json!({"name": "core_target_open", "arguments": {"path": path.to_string_lossy()}}))]
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect();
     let buf = Buf::default();
-    serve(engine, ServerOptions::default(), std::io::Cursor::new(format!("{}\n", req(1, "tools/list", json!({}))).into_bytes()), Box::new(buf.clone()))
-        .unwrap();
+    serve(engine, ServerOptions::default(), std::io::Cursor::new(input.into_bytes()), Box::new(buf.clone())).unwrap();
     let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let names = tool_names(&response(&out, 1));
     assert!(names.contains(&"core_target_open".to_string()), "{names:?}");
+    let r = response(&out, 2);
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(r["result"]["structuredContent"]["result"]["kind"], "text", "{r}");
+}
+
+/// With every toolset enabled, Clean room still hides every deep-only tool but the one entry point.
+#[test]
+fn clean_room_hides_every_other_deep_only_tool() {
+    let mut session = craft_anything_engine::testing::session();
+    session.settings.deep_mode = false;
+    let engine = Arc::new(Engine::new(session));
+    let opts = ServerOptions { all_tools: true, ..Default::default() };
+    let buf = Buf::default();
+    serve(engine, opts, std::io::Cursor::new(format!("{}\n", req(1, "tools/list", json!({}))).into_bytes()), Box::new(buf.clone())).unwrap();
+    let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let names = tool_names(&response(&out, 1));
+    assert!(names.contains(&"core_target_open".to_string()), "{names:?}");
+    assert!(!names.contains(&"native_functions_list".to_string()), "{names:?}");
 }
 
 /// #1825 through the MCP path: a client may send a number as text too, and `tools/call` goes

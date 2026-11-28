@@ -96,6 +96,76 @@ fn enabling_a_toolset_counts_the_tools_listed() {
     assert_eq!(enabled["result"]["visible_tools"], json!(runs), "{enabled}");
 }
 
+/// In Clean room the deep-only tools are absent from tools/list. Following the server's own
+/// instructions still names one, so the call must answer with the typed Deep-mode refusal rather
+/// than looking like an unknown tool; an id that exists nowhere keeps its unknown-tool error.
+#[test]
+fn clean_room_hides_deep_tools_and_explains_how_to_list_them() {
+    let mut session = craft_anything_engine::testing::session();
+    session.settings.deep_mode = false;
+    let engine = Arc::new(Engine::new(session));
+    let input: String = [
+        req(1, "tools/list", json!({})),
+        req(2, "tools/call", json!({"name": "core_target_open", "arguments": {"path": "fixture.bin"}})),
+        req(3, "tools/call", json!({"name": "no_such_tool_at_all", "arguments": {}})),
+    ]
+    .iter()
+    .map(|l| format!("{l}\n"))
+    .collect();
+    let buf = Buf::default();
+    serve(engine, ServerOptions::default(), std::io::Cursor::new(input.into_bytes()), Box::new(buf.clone())).unwrap();
+    let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+
+    let names = tool_names(&response(&out, 1));
+    assert!(!names.contains(&"core_target_open".to_string()), "{names:?}");
+    assert!(names.contains(&"core_target_close".to_string()), "{names:?}");
+
+    let r = response(&out, 2);
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let e: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(e["error"]["code"], "feature_missing", "{e}");
+    assert_eq!(e["error"]["details"]["reason"], "clean_room", "{e}");
+    let typed: craft_anything_evidence::ToolError = serde_json::from_value(e["error"].clone()).unwrap();
+    assert!(craft_anything_engine::clean_room::is_refusal(&typed), "{typed:?}");
+    assert_eq!(e["error"]["details"]["tool"], "core_target_open", "{e}");
+    let remediation = e["error"]["remediation"].as_str().unwrap_or_default();
+    assert!(remediation.contains("Deep mode"), "{remediation}");
+    assert!(remediation.contains("settings_set deep_mode true"), "{remediation}");
+    assert!(!e["error"]["message"].as_str().unwrap_or_default().to_lowercase().contains("unknown"), "{e}");
+
+    let unknown = response(&out, 3);
+    assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+    let unknown_error: Value = serde_json::from_str(unknown["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(unknown_error["error"]["message"].as_str().unwrap_or_default().contains("No tool named"), "{unknown_error}");
+    assert!(unknown_error["error"].get("details").is_none(), "{unknown_error}");
+}
+
+/// The instructions tell the agent to open a target; in Clean room they must also say why that
+/// tool is absent and that Deep mode, not another toolset, is what lists it.
+#[test]
+fn initialize_explains_clean_room_listing() {
+    let out = run(&[req(1, "initialize", json!({"protocolVersion": PROTOCOL_VERSIONS[0], "clientInfo": {"name": "t", "version": "1"}}))]);
+    let init = response(&out, 1);
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(text.contains("not listed"), "{text}");
+    assert!(text.contains("Deep mode to list them"), "{text}");
+    assert!(text.contains("enable_toolset is not needed"), "{text}");
+}
+
+/// Turning on Deep mode lists the tools that read inside a target without changing the toolsets.
+#[test]
+fn deep_mode_lists_tools_that_read_inside_a_target() {
+    let mut session = craft_anything_engine::testing::session();
+    session.settings.deep_mode = true;
+    let engine = Arc::new(Engine::new(session));
+    let buf = Buf::default();
+    serve(engine, ServerOptions::default(), std::io::Cursor::new(format!("{}\n", req(1, "tools/list", json!({}))).into_bytes()), Box::new(buf.clone()))
+        .unwrap();
+    let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let names = tool_names(&response(&out, 1));
+    assert!(names.contains(&"core_target_open".to_string()), "{names:?}");
+}
+
 /// #1825 through the MCP path: a client may send a number as text too, and `tools/call` goes
 /// through the same engine dispatch, so the schema reads `"5"` and `"0"` as the numbers asked for.
 #[test]

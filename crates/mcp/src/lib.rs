@@ -51,7 +51,8 @@ Only the Essentials toolset is listed at first: call list_toolsets and enable_to
 Keep the investigation memory current (core_brief_write, core_plan_update, core_hypothesis_record, core_finding_record with evidence ids, core_handoff_write at the end of each turn). \
 Cite evidence ids, separate observations from inferences, and record open questions as unknowns. \
 Tools that run code or change a device need the user's approval. \
-In Clean room (Deep mode off) only the tools that work from outside are listed: nothing inside a target is read, and a refused tool says how to turn Deep mode on.";
+In Clean room (Deep mode off) only the tools that work from outside are listed: nothing inside a target is read, and a refused tool says how to turn Deep mode on. \
+Tools that read inside a target are not listed there; turn on Deep mode to list them (enable_toolset is not needed; the enabled toolsets stay as they are).";
 
 /// Server options.
 #[derive(Debug, Clone)]
@@ -556,11 +557,32 @@ impl Server {
         ))
     }
 
+    /// A tool that reads inside a target is hidden from tools/list in Clean room. A client
+    /// following the server's own instructions can still name one, so the call answers with the
+    /// engine's typed refusal (which says how to turn Deep mode on) instead of looking unknown.
+    /// This only refuses: it never runs a tool Clean room doesn't allow.
+    fn clean_room_refusal(&self, name: &str) -> Option<ToolError> {
+        let registry = self.engine.registry();
+        let spec = registry.get(name).or_else(|| registry.canonical(name).and_then(|id| registry.get(id)))?;
+        if !self.engine.session().clean_room() || craft_anything_engine::clean_room::allows(spec.id) {
+            return None;
+        }
+        let unavailable = self.engine.availability(spec, &self.engine.session());
+        Some(
+            ToolError::new(ErrorCode::FeatureMissing, unavailable.reason.unwrap_or_default())
+                .with_remediation(unavailable.remediation.unwrap_or_default())
+                .with_details(json!({"reason": "clean_room", "tool": spec.id})),
+        )
+    }
+
     fn call_engine(&self, name: &str, args: Value, token: &CancelToken, progress_token: Option<&Value>, seq: Arc<AtomicU64>) -> Result<ToolOutput, ToolError> {
         if let Some(err) = self.restricted_refusal(name) {
             return Err(err);
         }
         let args = self.restricted_args(name, args)?;
+        if let Some(err) = self.clean_room_refusal(name) {
+            return Err(err);
+        }
         // A tool from a toolset that isn't enabled yet: enable it rather than refusing.
         if let Some(spec) = self.engine.registry().get(name)
             && !self.visible(spec.toolset)

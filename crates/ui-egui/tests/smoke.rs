@@ -19,6 +19,45 @@ fn harness_sized(size: egui::Vec2, make: impl FnOnce() -> CraftApp + 'static) ->
     })
 }
 
+fn painted_draft(h: &Harness<'static, CraftApp>, draft: &str) -> (egui::Rect, egui::Rect) {
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == draft => Some((text.galley.rect.translate(text.pos.to_vec2()), shape.clip_rect)),
+            _ => None,
+        })
+        .expect("the draft is painted")
+}
+
+#[test]
+fn make_and_ask_show_more_of_a_long_draft_in_a_taller_window() {
+    let draft = ["A line of the draft."; 60].join("\n");
+    for ask in [false, true] {
+        let visible_height = |height| {
+            let text = draft.clone();
+            let mut h = harness_sized(egui::vec2(1280.0, height), move || {
+                let mut app = demo::app(demo::engine(Mode::Beginner, true));
+                if ask {
+                    demo::fill_ask(&mut app);
+                    app.state.input = text.clone();
+                } else {
+                    app.state.screen = Screen::Home;
+                    app.state.make.request = text.clone();
+                }
+                app
+            });
+            h.run_steps(6);
+            let (text, viewport) = painted_draft(&h, &draft);
+            assert!(text.height() > viewport.height(), "the long draft scrolls within the editor");
+            viewport.height()
+        };
+        let shorter = visible_height(950.0);
+        let taller = visible_height(1450.0);
+        assert!(taller > shorter + 100.0, "a taller window shows more of the draft: {shorter} then {taller}, Ask={ask}");
+    }
+}
+
 /// Step until `done` holds (workers run on threads), or give up after a few seconds.
 fn wait(h: &mut Harness<'static, CraftApp>, done: impl Fn(&CraftApp) -> bool) -> bool {
     let start = Instant::now();
@@ -109,9 +148,14 @@ fn first_run_continue_is_reachable_at_the_smallest_window() {
 fn simple_title_bar_keeps_only_the_essentials() {
     let mut h = harness(|| demo::app(demo::engine(Mode::Beginner, true)));
     h.run_steps(3);
-    assert!(h.query_by_label("Advanced").is_none(), "the mode switch lives in Settings in Simple mode");
+    // The title bar has no mode switch in Simple mode: the only one is on Make, beside the ways in.
+    let door = h.get_by_label("Make my own version").rect().center().y;
+    for n in h.query_all_by_label("Advanced") {
+        assert!((n.rect().center().y - door).abs() < 4.0, "the mode switch lives in Settings and on Make in Simple mode");
+    }
     h.get_by_label("Settings");
-    h.get_by_label("Clean room");
+    // The title bar's Clean room switch stays (Make's tiles have one too, further down).
+    assert!(h.query_all_by_label("Clean room").any(|n| n.rect().bottom() < door), "the Clean room switch is in the title bar");
 }
 
 #[test]
@@ -201,6 +245,30 @@ fn turning_on_generated_assets_without_a_fal_key_asks_for_one() {
     h.get_by_label("Generate custom pictures and models").click();
     h.run_steps(3);
     assert!(h.state().state.make.generate_assets && h.state().state.modal.is_none());
+}
+
+#[test]
+fn ghidra_is_looked_up_once_and_again_only_when_asked() {
+    let d = tempfile::tempdir().unwrap();
+    let store = d.path().join("engines");
+    let remembered = std::path::PathBuf::from("/remembered/support/analyzeHeadless");
+    let found = remembered.clone();
+    let mut h = harness_sized(egui::vec2(1280.0, 800.0), move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        // An empty engine store, and nowhere else looked in: a lookup finds no Ghidra here.
+        a.settings.engines.store_dir = Some(store);
+        a.settings.engines.only_configured = true;
+        a.ghidra.found = Some(Some(found));
+        a
+    });
+    h.run_steps(3);
+    // What was found is kept while drawing, not looked up again (a lookup would find nothing).
+    assert_eq!(h.state_mut().ghidra_found(), Some(remembered.as_path()));
+    assert!(h.state_mut().ghidra_ready());
+    // After a settings change or an install it is looked up again.
+    h.state_mut().ghidra.found = None;
+    assert_eq!(h.state_mut().ghidra_found(), None);
+    assert!(!h.state_mut().ghidra_ready());
 }
 
 #[test]
@@ -576,6 +644,60 @@ fn tab_completes_a_slash_command_and_keeps_focus() {
     assert!(h.get_by_label("Ask for a change").is_focused(), "the box keeps focus");
 }
 
+/// #2434: Esc while typing in a project's prompt box went to the new-project screen, because egui
+/// lets go of a field's focus on Esc before the app asks whether one is focused.
+#[test]
+fn esc_in_the_prompt_box_stays_on_the_project_with_the_draft() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(&d.path().join("projects"), "Game", "Recreate this game", TargetRef::None).unwrap();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.workspace = Some(ws);
+        a.state.screen = Screen::Project;
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("Ask for a change").focus();
+    h.run_steps(2);
+    h.get_by_label("Ask for a change").type_text("Make it faster");
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().state.screen, Screen::Project, "Esc in the box stays on the project");
+    assert_eq!(h.state().state.project_input, "Make it faster", "and keeps the draft");
+    assert!(!h.get_by_label("Ask for a change").is_focused(), "the box let go of the keys");
+    // With nothing focused, Esc goes back home as before; the draft is still there.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().state.screen, Screen::Home);
+    assert_eq!(h.state().state.project_input, "Make it faster");
+}
+
+/// Esc in a dialog's text field closes the dialog, and only the dialog.
+#[test]
+fn esc_in_a_dialogs_field_closes_the_dialog_and_stays_on_the_screen() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_ui_egui::state::Modal;
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(&d.path().join("projects"), "Game", "Recreate this game", TargetRef::None).unwrap();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.workspace = Some(ws);
+        a.state.screen = Screen::Project;
+        a.state.modal = Some(Modal::Website);
+        a
+    });
+    h.run_steps(3);
+    assert!(h.get_by_label("Website address").is_focused(), "the dialog's field is ready to type into");
+    h.get_by_label("Website address").type_text("example.com");
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().state.modal, None, "Esc closes the dialog");
+    assert_eq!(h.state().state.screen, Screen::Project, "and stays on the project");
+}
+
 #[test]
 fn pictures_of_the_original_go_with_the_draft_then_into_the_project() {
     use craft_anything_engine::workspace::{TargetRef, Workspace};
@@ -736,6 +858,93 @@ fn the_builders_questions_can_come_to_the_person_for_one_project() {
     assert!(h.state().settings.auto_mode, "Auto mode itself is unchanged");
 }
 
+/// #2435: the Approvals link sat right under Send, so a click a little low opened Approvals.
+/// It sits at the other end of the row, clear of Send, at the smallest window, a normal one and
+/// a high zoom; the row holds still frame after frame, and the link still opens its menu.
+#[test]
+fn the_approvals_link_is_clear_of_send() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    // The smallest window the app allows, a normal one, and that at the highest zoom (640 points
+    // wide, so the switches take two rows). The smallest at 200% has its own test below.
+    for (size, zoom) in [((760.0, 520.0), 1.0), ((1280.0, 820.0), 1.0), ((1280.0, 820.0), 2.0)] {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        let mut h = harness_sized(egui::vec2(size.0, size.1), move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.workspace = Some(ws);
+            a.state.screen = Screen::Project;
+            a
+        });
+        h.ctx.set_zoom_factor(zoom);
+        h.run_steps(4);
+        let at = |h: &Harness<'static, CraftApp>| (h.get_by_label("Send (Enter)").rect(), h.get_by_label("Approvals").rect());
+        let (send, approvals) = at(&h);
+        let case = format!("{size:?} at {zoom}x: Send {send:?}, Approvals {approvals:?}");
+        // Not under Send or near it: a clear gap between them across the row.
+        let gap = (send.left() - approvals.right()).max(approvals.left() - send.right());
+        assert!(gap >= 48.0, "Approvals is {gap} pt from Send, {case}");
+        // The whole composer fits its own viewport, so its bottom row isn't clipped.
+        let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("project-composer-clip"))).expect("the composer viewport was recorded");
+        let content = h.ctx.data(|d| d.get_temp::<f32>(egui::Id::new("project-composer-content"))).expect("the composer content height was recorded");
+        assert!(content <= clip.height() + 0.5, "composer content {content} is clipped by {clip:?}, {case}");
+        assert!(clip.contains_rect(approvals), "Approvals {approvals:?} is outside the composer viewport {clip:?}, {case}");
+        // The prompt box and the row under it hold still over several frames.
+        for _ in 0..6 {
+            h.run_steps(1);
+            let (s, a) = at(&h);
+            assert!((s.min - send.min).length() < 0.5 && (a.min - approvals.min).length() < 0.5, "moved to {s:?} and {a:?}, {case}");
+        }
+        // A click opens the menu, and so does Enter once it has the keyboard's focus.
+        if zoom == 1.0 && size.0 > 1000.0 {
+            h.get_by_label("Approvals").focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Enter);
+        } else {
+            h.get_by_label("Approvals").click();
+        }
+        h.run_steps(2);
+        assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::new("project-approvals")), "the menu opened, {case}");
+    }
+}
+
+/// The smallest window at the highest zoom is 380 x 260 points. The row under the project's prompt
+/// box used to be drawn below it, out of reach, and a longer prompt pushed it further down.
+#[test]
+fn the_project_row_under_the_prompt_box_stays_reachable_at_200_percent() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    for lines in [1, 8] {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        let mut h = harness_sized(egui::vec2(760.0, 520.0), move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.workspace = Some(ws);
+            a.state.screen = Screen::Project;
+            a.state.project_input = "a line of text\n".repeat(lines);
+            a
+        });
+        h.ctx.set_zoom_factor(2.0);
+        h.run_steps(6);
+        let viewport = h.ctx.content_rect();
+        let case = format!("{lines} line(s) at 760 x 520 and 200%");
+        let feed = h.ctx.data(|d| d.get_temp::<f32>(egui::Id::new("project-feed-height"))).expect("the feed viewport was recorded");
+        let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("project-composer-clip"))).expect("the composer viewport was recorded");
+        assert!(feed >= 60.0, "the feed viewport is only {feed} points tall, {case}");
+        for label in ["Send (Enter)", "Approvals", "Change it", "Just ask"] {
+            let rect = h.get_by_label(label).rect();
+            if !clip.contains_rect(rect) {
+                h.get_by_label(label).scroll_to_me();
+                h.run_steps(3);
+            }
+            let rect = h.get_by_label(label).rect();
+            assert!(clip.contains_rect(rect), "{label} at {rect:?} is outside the composer {clip:?}, {case}");
+            assert!(viewport.contains_rect(rect), "{label} at {rect:?} is outside {viewport:?}, {case}");
+        }
+        h.get_by_label("Approvals").click();
+        h.run_steps(2);
+        assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::new("project-approvals")), "the menu opened, {case}");
+    }
+}
+
 #[test]
 fn approvals_are_chosen_from_the_prompt_box_and_its_menu() {
     use craft_anything_engine::workspace::{ActionKind, Approval, TargetRef, Workspace};
@@ -859,6 +1068,33 @@ fn a_question_about_the_build_is_answered_without_building() {
     assert!(!h.state().runs.is_busy(&root));
 }
 
+/// #1695: a project built by an agent that isn't asked questions (Codex) says so before a question
+/// is sent, and the question stays in the box.
+#[test]
+fn a_question_the_builder_cannot_answer_is_refused_before_it_is_sent() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
+    ws.manifest.builder = Some("Codex".into());
+    let root = ws.root.clone();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.backends =
+            vec![BackendConfig { name: "Codex".into(), kind: BackendKind::AgentCli, model: "codex".into(), base_url: None, ssh_host: None, enabled: true }];
+        a.workspace = Some(ws);
+        a.state.screen = Screen::Project;
+        a
+    });
+    h.run_steps(2);
+    h.state_mut().state.project_input = "/btw where are the latest files".into();
+    h.run_steps(1);
+    h.get_by_label("Send (Enter)").click();
+    h.run_steps(2);
+    assert!(h.state().state.toasts.iter().any(|(t, err)| *err && t.starts_with("Codex can't be kept to only reading")), "{:?}", h.state().state.toasts);
+    assert_eq!(h.state().state.project_input, "/btw where are the latest files", "it stays in the box");
+    assert!(h.state().asked.get(&root).is_none_or(Vec::is_empty), "nothing was asked");
+}
+
 #[test]
 fn a_long_answer_scrolls_with_the_conversation_and_comes_back_after_a_restart() {
     use craft_anything_engine::questions::{self, AskedQuestion};
@@ -902,8 +1138,230 @@ fn website_choice_stays_picked_while_the_address_is_empty() {
     h.get_by_label("Nothing — start fresh").click();
     h.run_steps(3);
     assert!(!h.state().state.make.editing_url);
-    assert!(h.query_by_label("How closely may Craft Anything look at it?").is_none(), "nothing to look at");
+    // Nothing to look at: the choice stays in view, dimmed, and says when it applies.
+    h.get_by_label("How closely may Craft Anything look at it?");
+    h.get_by_label("This applies once you choose something to recreate above.");
+    let deep = h.state().settings.deep_mode;
+    h.get_by_label("Deep").click();
+    h.run_steps(2);
+    assert_eq!(h.state().settings.deep_mode, deep, "a dimmed tile changes nothing");
     assert!(h.query_by_label("Type the website's address:").is_none());
+}
+
+/// A website typed on Make can be signed in to from there (`web_site_sign_in`), one sign-in at a
+/// time, and Start waits until it's over.
+#[test]
+fn a_website_is_signed_in_to_from_make() {
+    let store = tempfile::tempdir().unwrap();
+    let store_dir = store.path().to_path_buf();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        // No browser here: only the path set (not there) and an empty engine store are looked at,
+        // so the sign-in fails at once, as on a computer without one, and no window opens. The
+        // app hands its settings to the session, so both get them.
+        let engines = &mut a.settings.engines;
+        engines.only_configured = true;
+        engines.store_dir = Some(store_dir);
+        engines.tools.chromium = Some("/nowhere/chromium".into());
+        a.engine.session().settings.engines = a.settings.engines.clone();
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("A website").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Sign in to this site").is_none(), "no address yet");
+    h.state_mut().state.make.url = "two words.com".into();
+    h.run_steps(2);
+    assert!(h.query_by_label("Sign in to this site").is_none(), "not an address a sign-in can be saved for");
+    h.state_mut().state.make.url = "example.com".into();
+    h.state_mut().state.make.request = "Recreate this website".into();
+    h.run_steps(2);
+    h.get_by_label("Sign in to this site").click();
+    h.run_steps(1);
+    assert!(h.state().signing_in.is_some(), "the sign-in started");
+    assert!(wait(&mut h, |a| a.signing_in.is_none()), "and ended");
+    assert!(
+        h.state().state.toasts.iter().any(|(t, err)| *err && t.starts_with("example.com: Couldn't sign in to the site.") && t.contains("chromium")),
+        "{:?}",
+        h.state().state.toasts
+    );
+    h.run_steps(2);
+    h.get_by_label("Sign in to this site");
+
+    // Not while a new project is being made: its build would study the site before the sign-in ends.
+    h.state_mut().creating = Some(u64::MAX);
+    h.run_steps(2);
+    h.get_by_label("Sign in to this site").click();
+    h.run_steps(1);
+    assert!(h.state().signing_in.is_none(), "no sign-in while a project is made");
+    h.state_mut().sign_in_to_site("https://example.com");
+    assert!(h.state().signing_in.is_none(), "nor from elsewhere");
+    h.state_mut().creating = None;
+
+    // While a sign-in window is open: no second one, a way to stop waiting, and Start waits.
+    h.state_mut().signing_in = Some(u64::MAX);
+    h.run_steps(2);
+    assert!(h.query_by_label("Sign in to this site").is_none());
+    h.get_by_label("Stop waiting");
+    h.get_by_label("Start").click();
+    h.run_steps(2);
+    assert!(h.state().creating.is_none(), "nothing starts before the sign-in is over");
+    assert_eq!(h.state().state.screen, Screen::Home);
+    // Nor from the other ways a start is reached (a builder picked, an engine got).
+    h.state_mut().start_make();
+    h.run_steps(1);
+    assert!(h.state().creating.is_none());
+    assert!(h.state().state.toasts.iter().any(|(t, _)| t == "Finish signing in to the site first."), "{:?}", h.state().state.toasts);
+    // The way out stays while the address changes or another kind of original is picked.
+    h.state_mut().state.make.url.clear();
+    h.run_steps(2);
+    h.get_by_label("Stop waiting");
+    h.get_by_label("Nothing — start fresh").click();
+    h.run_steps(2);
+    h.get_by_label("Stop waiting");
+    assert!(h.query_by_label("Sign in to this site").is_none());
+}
+
+/// Make says when a sign-in is already saved for the site and forgets it on request
+/// (`web_site_sign_out`); an address found only in the request offers the same.
+#[test]
+fn make_says_a_sign_in_is_saved_and_forgets_it() {
+    use craft_anything_engine::Session;
+    use craft_anything_engine::tools::site_sign_in;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let mut h = harness(move || {
+        let engine = demo::engine(Mode::Beginner, true);
+        {
+            // Sign-ins are kept in the session's config folder: never the person's own here.
+            let mut session = engine.session();
+            *session = Session::isolated(&root);
+            (session.settings.mode, session.settings.first_run_done, session.settings.language) = (Mode::Beginner, true, "en".into());
+            // A saved sign-in for the site, as web_site_sign_in leaves it.
+            let key = site_sign_in::site_key("https://example.com").unwrap();
+            let saved = site_sign_in::sign_ins_dir(&session).join(&key);
+            std::fs::create_dir_all(saved.join("profile/Default")).unwrap();
+            std::fs::write(saved.join("sign-in.json"), serde_json::json!({"version": 1, "site": key, "saved_at": 1}).to_string()).unwrap();
+            assert!(site_sign_in::saved(&session, &key).is_some(), "the fixture must look like a saved sign-in");
+        }
+        demo::app(engine)
+    });
+    h.run_steps(3);
+    // Only the request names the site: nothing picked, nothing typed.
+    h.state_mut().state.make.request = "Recreate https://example.com/shop with darker colours".into();
+    h.run_steps(2);
+    h.get_by_label("From your request: example.com/shop");
+    h.get_by_label("A sign-in is saved for this site, and studies of it use it.");
+    h.get_by_label("Sign in to this site");
+    h.get_by_label("Forget the saved sign-in").click();
+    h.run_steps(1);
+    assert!(
+        wait(&mut h, |a| a.state.toasts.iter().any(|(t, err)| !*err && t.starts_with("example.com/shop: ") && t.contains("Forgot the saved sign-in"))),
+        "{:?}",
+        h.state().state.toasts
+    );
+    let gone = {
+        let session = h.state().engine.session();
+        site_sign_in::saved(&session, &site_sign_in::site_key("https://example.com").unwrap()).is_none()
+    };
+    assert!(gone, "the saved sign-in was deleted");
+    h.run_steps(2);
+    h.get_by_label("Does the site show more once you're signed in?");
+    assert!(h.query_by_label("Forget the saved sign-in").is_none(), "nothing left to forget");
+
+    // A typed address is the one used; the request's isn't named.
+    h.state_mut().state.make.url = "example.org".into();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("From your request:").is_none());
+    h.get_by_label("Sign in to this site");
+}
+
+/// Make's Simple / Advanced switch changes the app's mode and keeps the screen and the draft (#1286).
+#[test]
+fn the_make_card_switches_simple_and_advanced_and_keeps_the_draft() {
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.make.request = "a calculator".into();
+        a
+    });
+    h.run_steps(3);
+    // Simple mode's title bar has no mode switch: Make offers it beside the ways in.
+    h.get_by_label("Mode");
+    h.get_by_label("Advanced").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.mode, Mode::Experienced);
+    assert_eq!(h.state().state.make.request, "a calculator", "the draft stays");
+    assert_eq!(h.state().state.screen, Screen::Home, "Make stays in view instead of the workbench");
+    h.get_by_label("What do you want to recreate?");
+    // Back from the card's own switch: the title bar now has one too, higher up.
+    h.query_all_by_label("Simple").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.mode, Mode::Beginner);
+    assert_eq!(h.state().state.make.request, "a calculator");
+}
+
+/// At the app's smallest window the Simple / Advanced switch moves under the ways in, inside the
+/// window (#1286).
+#[test]
+fn the_make_mode_switch_stays_inside_the_narrowest_window() {
+    // The app's smallest window (main.rs): the switch moves under the ways in instead of off the edge.
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), || demo::app(demo::engine(Mode::Beginner, true)));
+    h.run_steps(3);
+    let door = h.get_by_label("Just look inside").rect();
+    let advanced = h.get_by_label("Advanced").rect();
+    assert!(advanced.right() <= 760.0, "the switch ends at {} in a 760-point window", advanced.right());
+    assert!(advanced.top() >= door.bottom(), "on its own line below the ways in");
+
+    // Review of #1286: the room the switch needs is measured (so a longer translation moves it
+    // down sooner), not a fixed width. At every width it's beside the ways in or below them,
+    // never over them, and inside the window.
+    for width in [1600.0, 1280.0, 1100.0, 1000.0, 900.0] {
+        let mut h = harness_sized(egui::vec2(width, 820.0), || demo::app(demo::engine(Mode::Beginner, true)));
+        h.run_steps(3);
+        let door = h.get_by_label("Just look inside").rect();
+        let (simple, advanced) = (h.get_by_label("Simple").rect(), h.get_by_label("Advanced").rect());
+        let mode = h.get_by_label("Mode").rect();
+        for part in [simple, advanced, mode] {
+            assert!(!part.intersects(door), "at {width}: {part:?} overlaps the ways in at {door:?}");
+            assert!(part.left() >= 0.0 && part.right() <= width, "at {width}: {part:?} leaves the window");
+        }
+    }
+}
+
+/// Switching modes changes what is shown, not how big it is: both use the type scale's sizes.
+#[test]
+fn simple_and_advanced_use_the_same_text_sizes() {
+    let mut h = harness(|| demo::app(demo::engine(Mode::Beginner, true)));
+    h.run_steps(3);
+    // Every text style (Body, Small, Button, Heading, Monospace) and all of egui's spacing:
+    // padding, gaps, control sizes and margins.
+    let sizes = |h: &Harness<'static, CraftApp>| {
+        let style = h.ctx.global_style();
+        (style.text_styles.clone(), style.spacing.clone())
+    };
+    let simple = sizes(&h);
+    let body = simple.0.get(&egui::TextStyle::Body).map(|f| f.size);
+    assert_eq!(body, Some(craft_anything_ui_egui::theme::BODY), "body text is the scale's BODY");
+    assert_eq!(simple.0.len(), 5, "the five text styles are all set: {:?}", simple.0.keys());
+    h.state_mut().set_mode(Mode::Experienced);
+    h.run_steps(3);
+    assert_eq!(sizes(&h), simple, "Advanced draws text and controls at the same sizes");
+    // Review of #1236: back again after the theme and the zoom changed in Advanced. The theme is
+    // applied again, the zoom stays the person's, and the sizes still match.
+    h.state_mut().settings.theme = "studio-light".into();
+    h.ctx.set_zoom_factor(1.5);
+    h.run_steps(3);
+    assert_eq!(sizes(&h), simple, "another theme keeps the sizes");
+    h.state_mut().set_mode(Mode::Beginner);
+    h.run_steps(3);
+    assert_eq!(sizes(&h), simple, "Simple again, after a theme and zoom change, draws at the same sizes");
+    assert_eq!(h.ctx.zoom_factor(), 1.5, "switching modes leaves the zoom as it was");
+    h.ctx.set_zoom_factor(1.0);
+    h.run_steps(2);
+    // Larger text is zoom's job now, and the Mode row says how.
+    h.state_mut().state.settings_open = true;
+    h.run_steps(3);
+    h.get_by_label("Text bigger or smaller: Ctrl/⌘ + and Ctrl/⌘ −. Ctrl/⌘ 0 resets it.");
 }
 
 #[test]
@@ -916,7 +1374,8 @@ fn mode_switch_and_deep_toggle() {
         a
     });
     h.run_steps(3);
-    // Simple mode: the switch is in Settings.
+    // Simple mode: the switch is in Settings (and on Make, so look from another screen).
+    h.state_mut().state.screen = Screen::Ask;
     h.state_mut().state.settings_open = true;
     h.run_steps(3);
     h.get_by_label("Advanced").click();
@@ -1026,6 +1485,104 @@ fn asking_an_ai_that_is_turned_off_says_so_instead_of_looking_alone() {
     };
     assert!(said, "the chat says which AI is turned off");
     assert!(!add, "an AI is set up, so there is nothing to add");
+}
+
+fn disabled_chat_app(mode: Mode) -> CraftApp {
+    let mut app = demo::app(demo::engine(mode, true));
+    demo::deep(&mut app);
+    for (name, enabled) in [("Chat off", false), ("Chat ready", true), ("Other off", false)] {
+        app.hub
+            .add_backend(
+                BackendConfig {
+                    name: name.into(),
+                    kind: BackendKind::OpenaiCompatible,
+                    model: "example-model".into(),
+                    base_url: Some("http://127.0.0.1:9/v1".into()),
+                    ssh_host: None,
+                    enabled,
+                },
+                None,
+            )
+            .unwrap();
+    }
+    app.backends = app.hub.backends();
+    app.state.backend = Some("Chat off".into());
+    app.state.input = "Keep this question while I choose an AI".into();
+    app.state.screen = if mode == Mode::Beginner { Screen::Ask } else { Screen::Workbench };
+    app
+}
+
+#[test]
+fn disabled_chat_recovery_can_turn_on_the_saved_ai_without_sending_the_draft() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let mut h = harness(move || disabled_chat_app(mode));
+        h.run_steps(4);
+        h.get_by_label("Chat off is turned off. Turn it on or choose another AI.");
+        assert!(h.query_by_label("Send (Enter)").is_none());
+        h.get_by_label("Ask a question").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().state.input, "Keep this question while I choose an AI");
+        assert!(h.state().state.chat.is_empty());
+
+        h.get_by_label("Turn on").click();
+        assert!(wait(&mut h, |app| app.backends.iter().any(|b| b.name == "Chat off" && b.enabled)));
+        h.run_steps(3);
+        assert!(h.state().hub.backends().iter().any(|b| b.name == "Chat off" && b.enabled));
+        assert_eq!(h.state().state.backend.as_deref(), Some("Chat off"));
+        assert_eq!(h.state().state.input, "Keep this question while I choose an AI");
+        assert!(h.state().state.chat.is_empty(), "turning on does not send a model request");
+        assert!(h.query_by_value("Choose another AI").is_none());
+        h.get_by_label("Send (Enter)");
+    }
+}
+
+#[test]
+fn disabled_chat_recovery_offers_enabled_choices_and_keeps_the_question() {
+    let mut h = harness(|| disabled_chat_app(Mode::Beginner));
+    h.run_steps(4);
+    h.get_by_value("Choose another AI").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Other off").is_none(), "the recovery menu only offers enabled AIs");
+    h.get_by_label("Chat ready").click();
+    h.run_steps(3);
+    assert_eq!(h.state().state.backend.as_deref(), Some("Chat ready"));
+    assert_eq!(h.state().state.input, "Keep this question while I choose an AI");
+    assert!(!h.state().hub.backends().iter().find(|b| b.name == "Chat off").unwrap().enabled);
+    assert!(h.state().state.chat.is_empty());
+    assert!(h.query_by_label("Turn on").is_none());
+    h.get_by_label("Send (Enter)");
+}
+
+#[test]
+fn disabled_chat_recovery_can_choose_the_builtin_engines() {
+    let mut h = harness(|| disabled_chat_app(Mode::Beginner));
+    h.run_steps(4);
+    h.get_by_value("Choose another AI").click();
+    h.run_steps(2);
+    h.get_by_label("No AI (built-in engines only)").click();
+    h.run_steps(3);
+    assert!(h.state().state.backend.is_none());
+    assert_eq!(h.state().state.input, "Keep this question while I choose an AI");
+    assert!(h.state().state.chat.is_empty());
+    assert!(h.query_by_label("Turn on").is_none());
+    h.get_by_label("Send (Enter)");
+}
+
+#[test]
+fn enabled_chat_and_builtin_engines_do_not_offer_recovery() {
+    for selected in [Some("Chat ready".to_string()), None] {
+        let mut h = harness(move || {
+            let mut app = disabled_chat_app(Mode::Beginner);
+            app.state.backend = selected;
+            app
+        });
+        h.run_steps(4);
+        assert!(h.query_by_value("Choose another AI").is_none());
+        assert!(h.query_by_label("Turn on").is_none());
+        h.get_by_label("Send (Enter)");
+    }
 }
 
 #[test]
@@ -1208,17 +1765,25 @@ fn the_agent_console_prompt_box_starts_tall_and_grows_inside_the_window() {
     assert!(empty >= 50.0, "room for three lines, got {empty}");
     let hint = "Enter to send · Shift+Enter for a new line";
 
-    // Eight lines fit: the field isn't scrolled, so its rect is what's on screen.
-    h.state_mut().state.input = ["a line"; 8].join("\n");
+    // Four lines fit before the compact console starts scrolling.
+    h.state_mut().state.input = ["a line"; 4].join("\n");
     h.run_steps(6);
-    let field = h.get_by_label("Ask a question").rect();
+    let (field, four_lines) = painted_draft(&h, &h.state().state.input);
+    let four_line_height = field.height();
     let (tabs, below) = (h.get_by_label("Agent").rect(), h.get_by_label(hint).rect());
-    assert!(field.height() > empty * 2.0, "it grows as lines are added: {} after {empty}", field.height());
-    assert!(field.top() >= tabs.bottom() && field.bottom() <= below.top(), "all eight lines show: tabs={tabs:?}, field={field:?}, hint={below:?}");
+    assert!(field.height() > empty, "it grows as lines are added: {} after {empty}", field.height());
+    assert!(four_lines.contains_rect(field), "all four lines show: {field:?} inside {four_lines:?}");
+    assert!(field.top() >= tabs.bottom() && field.bottom() <= below.top(), "the field stays between the tabs and send row");
 
     // Past what fits it scrolls, and the console settles with its tabs and send row in the window.
     h.state_mut().state.input = ["a line"; 60].join("\n");
     h.run_steps(6);
+    let (field, long_draft) = painted_draft(&h, &h.state().state.input);
+    assert!(field.height() > long_draft.height(), "the long draft scrolls");
+    assert!(
+        (four_line_height..four_line_height * 1.125).contains(&long_draft.height()),
+        "four lines plus padding fit, while a fifth line needs scrolling: {four_line_height} of text, {long_draft:?}"
+    );
     let (tabs, below) = (h.get_by_label("Agent").rect(), h.get_by_label(hint).rect());
     h.run_steps(20);
     assert_eq!(h.get_by_label("Agent").rect(), tabs, "the console settles");
@@ -1344,6 +1909,9 @@ fn an_ais_model_is_changed_in_settings() {
     h.get_by_label("Change…").click();
     assert!(wait(&mut h, |a| a.model_picker.as_ref().is_some_and(|(_, m)| m.as_deref() == Some(&["nomic-embed-text".to_string(), "qwen3:8b".into()][..]))));
     h.run_steps(2);
+    // An API backend shows its saved model, never Claude Code's "default" label.
+    h.get_by_value("nomic-embed-text");
+    assert!(h.query_by_value("Default (its own settings)").is_none());
     h.state_mut().set_model("Box", "qwen3:8b");
     assert!(wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Box" && b.model == "qwen3:8b")));
     h.run_steps(2);
@@ -1351,29 +1919,73 @@ fn an_ais_model_is_changed_in_settings() {
     assert!(h.state().model_picker.is_none(), "the picker closes once a model is chosen");
 }
 
-/// #470: a model the list doesn't offer can be typed in.
 #[test]
-fn a_model_the_list_doesnt_offer_can_be_typed_in() {
-    let url = model_server();
-    let mut h = harness(move || {
-        let mut a = demo::app(demo::engine(Mode::Experienced, true));
-        a.hub.add_server("Box", &url, Some("nomic-embed-text"), None).unwrap();
-        a.state.settings_open = true;
-        a.state.settings_tab = craft_anything_ui_egui::state::SettingsTab::Ai;
-        a
+fn an_api_backends_request_rate_is_set_in_settings() {
+    let mut h = harness(|| {
+        let mut app = demo::app(demo::engine(Mode::Experienced, true));
+        app.hub
+            .add_backend(
+                BackendConfig {
+                    name: "Local model".into(),
+                    kind: BackendKind::OpenaiCompatible,
+                    model: "test".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                },
+                None,
+            )
+            .unwrap();
+        app.state.settings_open = true;
+        app.state.settings_tab = craft_anything_ui_egui::state::SettingsTab::Ai;
+        app
     });
     h.state_mut().refresh_backends();
-    assert!(wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Box")));
+    assert!(wait(&mut h, |app| app.backends.iter().any(|backend| backend.name == "Local model")));
+    h.get_by_label("Requests per minute").focus();
     h.run_steps(2);
-    h.get_by_label("Change…").click();
-    assert!(wait(&mut h, |a| a.model_picker.as_ref().is_some_and(|(_, m)| m.is_some())));
+    h.get_by_label("Requests per minute").type_text("120");
     h.run_steps(2);
-    h.get_by_label("Another model").click();
-    h.run_steps(1);
-    h.get_by_label("Another model").type_text("my-own-model");
-    h.run_steps(1);
-    h.key_press(egui::Key::Enter);
-    assert!(wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Box" && b.model == "my-own-model")));
+    h.get_by_label("Apply").click();
+    assert!(wait(&mut h, |app| app.backend_options.get("Local model").and_then(|options| options.requests_per_minute) == Some(120)));
+}
+
+/// R5.4: an API backend's tool list is chosen in Settings → AI, beside what Auto works out to.
+#[test]
+fn an_api_backends_tool_list_is_chosen_in_settings() {
+    let mut h = harness(|| {
+        let mut app = demo::app(demo::engine(Mode::Experienced, true));
+        app.hub
+            .add_backend(
+                BackendConfig {
+                    name: "Local model".into(),
+                    kind: BackendKind::OpenaiCompatible,
+                    model: "test".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                },
+                None,
+            )
+            .unwrap();
+        app.state.settings_open = true;
+        app.state.settings_tab = craft_anything_ui_egui::state::SettingsTab::Ai;
+        app
+    });
+    h.state_mut().refresh_backends();
+    assert!(wait(&mut h, |app| app.backends.iter().any(|backend| backend.name == "Local model")));
+    h.get_by_label_contains("below a 64k window");
+    h.get_by_label("Builder's tools").click();
+    h.run_steps(2);
+    h.get_by_label("full").click();
+    assert!(wait(&mut h, |app| app.backend_options.get("Local model").and_then(|options| options.tools) == Some(craft_anything_ai::ToolList::Full)));
+    // The row waits for each save (#1946 review), and takes the next choice once it's done.
+    assert!(wait(&mut h, |app| app.jobs.running().next().is_none()));
+    h.run_steps(2);
+    h.get_by_label("Builder's tools").click();
+    h.run_steps(2);
+    h.get_by_label("lean").click();
+    assert!(wait(&mut h, |app| app.backend_options.get("Local model").and_then(|options| options.tools) == Some(craft_anything_ai::ToolList::Lean)));
 }
 
 /// #54, #98: an AI server on another computer is added by its address in Settings → AI, with a
@@ -1405,6 +2017,55 @@ fn an_ai_server_is_added_by_its_address() {
     h.get_by_label("Add").click();
     assert!(wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Studio box" && b.model == "qwen3:8b")), "added with a model that can chat");
     assert!(h.state().server_form.name.is_empty(), "the form empties once it's added");
+}
+
+/// #1434, review of #1436: a server's chat models are chosen from its dropdown, and a model picked
+/// there goes once the address is changed, so Add can't ask another server for it. A model typed
+/// by hand stays.
+#[test]
+fn a_model_picked_from_a_servers_list_is_chosen_there_and_goes_with_its_address() {
+    const A: &str = "http://127.0.0.1:0/v1";
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Experienced, true));
+        a.state.settings_open = true;
+        a.state.settings_tab = craft_anything_ui_egui::state::SettingsTab::Ai;
+        a.server_form = craft_anything_ui_egui::ServerForm {
+            name: "Npu".into(),
+            address: A.into(),
+            choices: Some((A.into(), vec!["deepseek-r1:8b".into(), "qwen3:8b".into()])),
+            ..Default::default()
+        };
+        a
+    });
+    h.run_steps(2);
+    // The form sits below the fold of the AI page: scroll to it, as a person would.
+    h.event(egui::Event::PointerMoved(egui::pos2(640.0, 400.0)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    h.get_by_label("Choose a model").click();
+    h.run_steps(3);
+    h.get_by_label("qwen3:8b").click();
+    h.run_steps(3);
+    assert_eq!(h.state().server_form.model, "qwen3:8b", "the dropdown fills the model field");
+    // The address is edited: the picked model was that server's, so it goes.
+    h.get_by_label("Server address").focus();
+    h.run_steps(1);
+    h.get_by_label("Server address").type_text("x");
+    h.run_steps(3);
+    assert_eq!(h.state().server_form.address, format!("{A}x"));
+    assert_eq!(h.state().server_form.model, "", "a model picked for another address goes");
+    assert!(h.query_by_label("Choose a model").is_none(), "nor is that address's list offered");
+    // A model typed by hand isn't touched by an address change.
+    h.state_mut().server_form.model = "my-own-model".into();
+    h.run_steps(1);
+    h.get_by_label("Server address").type_text("y");
+    h.run_steps(3);
+    assert_eq!(h.state().server_form.model, "my-own-model", "a typed model stays");
 }
 
 /// #53: an agent app installed where it isn't looked for gets its program chosen in Settings → AI,
@@ -1488,6 +2149,97 @@ fn a_claude_ais_effort_is_set_in_settings() {
     assert!(wait(&mut h, |a| a.backend_options.get("Claude Code").and_then(|o| o.effort) == Some(Effort::Max)));
     h.run_steps(2);
     h.get_by_value("max");
+}
+
+/// #1813: an OpenAI-compatible AI has an effort setting too, showing "default" (nothing sent)
+/// until a level is chosen, and back again.
+#[test]
+fn an_openai_compatible_ais_effort_is_set_in_settings() {
+    use craft_anything_ai::{BackendConfig, BackendKind, Effort};
+    let mut h = harness(|| {
+        let a = demo::app(demo::engine(Mode::Experienced, true));
+        let cfg = BackendConfig {
+            name: "Box".into(),
+            kind: BackendKind::OpenaiCompatible,
+            model: "m".into(),
+            base_url: Some("http://127.0.0.1:0/v1".into()),
+            ssh_host: None,
+            enabled: true,
+        };
+        a.hub.add_backend(cfg, None).unwrap();
+        a
+    });
+    h.state_mut().refresh_backends();
+    assert!(wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Box")));
+    h.state_mut().state.settings_open = true;
+    h.state_mut().state.settings_tab = craft_anything_ui_egui::state::SettingsTab::Ai;
+    h.run_steps(2);
+    h.get_by_label("Effort:");
+    h.get_by_value("default").click();
+    h.run();
+    assert!(h.query_by_label("max").is_none(), "only OpenAI's levels");
+    h.get_by_label("xhigh").click();
+    assert!(wait(&mut h, |a| a.backend_options.get("Box").and_then(|o| o.effort) == Some(Effort::Xhigh)));
+    h.run_steps(2);
+    h.get_by_value("xhigh").click();
+    h.run();
+    h.get_by_label("default").click();
+    assert!(wait(&mut h, |a| a.backend_options.get("Box").and_then(|o| o.effort).is_none()));
+}
+
+/// Claude Code's model can be left at "Default (its own settings)", so a model customised in the
+/// person's own Claude Code config isn't overridden by a built-in default.
+#[test]
+fn claude_codes_model_can_be_left_to_its_own_settings() {
+    use craft_anything_ai::BackendConfig;
+    let mut h = harness(|| {
+        let a = demo::app(demo::engine(Mode::Experienced, true));
+        a.hub
+            .add_backend(
+                BackendConfig {
+                    name: "Claude Code".into(),
+                    kind: craft_anything_ai::BackendKind::AgentCli,
+                    model: "claude-code".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                },
+                None,
+            )
+            .unwrap();
+        a
+    });
+    h.state_mut().refresh_backends();
+    assert!(wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Claude Code")));
+    h.state_mut().state.settings_open = true;
+    h.state_mut().state.settings_tab = craft_anything_ui_egui::state::SettingsTab::Ai;
+    h.run_steps(2);
+    // With no choice saved, the picker says the default, and no model is passed on a run.
+    h.get_by_label("Model: Claude Code default");
+    h.get_by_label("Change…").click();
+    assert!(wait(&mut h, |a| {
+        a.model_picker
+            .as_ref()
+            .is_some_and(|(_, m)| m.as_deref().is_some_and(|models| models.first().is_some_and(|m| m == craft_anything_ai::anthropic::CLAUDE_CODE_DEFAULT)))
+    }));
+    h.run_steps(2);
+    // The dropdown shows the saved choice and lists "Default (its own settings)" first.
+    h.get_by_value("Default (its own settings)").click();
+    h.run_steps(2);
+    h.get_by_label("claude-sonnet-5-5").click();
+    assert!(wait(&mut h, |a| a.backend_options.get("Claude Code").and_then(|o| o.cli_model.as_deref()) == Some("claude-sonnet-5-5")));
+    h.run_steps(2);
+    // "Default (its own settings)" as the first choice: choosing it clears the saved model, so the
+    // run passes no `--model` and the person's own Claude Code config decides.
+    h.get_by_label("Change…").click();
+    assert!(wait(&mut h, |a| a.model_picker.as_ref().is_some_and(|(_, m)| m.is_some())));
+    h.run_steps(2);
+    h.get_by_value("claude-sonnet-5-5").click();
+    h.run_steps(2);
+    h.get_by_label("Default (its own settings)").click();
+    assert!(wait(&mut h, |a| a.backend_options.get("Claude Code").is_some_and(|o| o.cli_model.is_none())));
+    h.run_steps(2);
+    h.get_by_label("Model: Claude Code default");
 }
 
 /// The picker exposes only the chosen model's depths and clears an old depth when changing models.
@@ -1578,16 +2330,26 @@ fn claude_codes_account_folder_is_set_in_settings() {
     assert!(h.state().folder_inputs.is_empty(), "nothing left being typed");
     // A relative folder is refused; the saved one stays.
     h.state_mut().set_agent_folder("Claude Code", Some("claude-work".into()));
-    h.run_steps(4);
+    // Refusing a folder is background work too: an unchanged value alone does not mean the
+    // refusal has finished. Do not overlap it with the next settings mutation.
+    assert!(wait(&mut h, |a| a.jobs.running().next().is_none()));
     assert_eq!(chosen(h.state()).as_deref(), Some("~/.claude-work"));
     // Emptied, it's the usual folder again.
     h.state_mut().set_agent_folder("Claude Code", Some(String::new()));
-    assert!(wait(&mut h, |a| chosen(a).is_none()));
+    assert!(wait(&mut h, |a| chosen(a).is_none() && a.jobs.running().next().is_none()));
     // Added already, so it's offered again under the next free name, on the coding agents' tab.
     h.state_mut().state.detect_tab = Some(craft_anything_ui_egui::detect_tabs::DetectTab::Harnesses);
     h.run_steps(2);
+    h.get_by_label("Add another").scroll_to_me();
+    h.run();
     h.get_by_label("Add another").click();
-    assert!(wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Claude Code 2" && b.model == "claude-code")));
+    assert!(
+        wait(&mut h, |a| a.backends.iter().any(|b| b.name == "Claude Code 2" && b.model == "claude-code")),
+        "backends: {:?}; jobs: {:?}; toasts: {:?}",
+        h.state().backends,
+        h.state().jobs.list.iter().map(|j| (&j.title, &j.outcome)).collect::<Vec<_>>(),
+        h.state().state.toasts
+    );
 }
 
 /// Zoom keys stop at 50% and 200%, Cmd/Ctrl 0 goes back to 100%, and a zoom saved outside the
@@ -1645,6 +2407,35 @@ fn title_bar_keeps_its_size_when_zoomed() {
     }
 }
 
+/// Review of #1234: with System chosen, what's drawn follows the system's appearance frame by
+/// frame (`CraftApp::tick` reads it from each frame's input), back and forth; a chosen theme
+/// stays as it is whatever the system says.
+#[test]
+fn the_system_theme_follows_the_systems_appearance_as_it_changes() {
+    use craft_anything_ui_egui::theme::ThemeKind;
+    use egui::Theme::{Dark, Light};
+    let mut h = harness(|| demo::app(demo::engine(Mode::Beginner, true)));
+    h.run_steps(2);
+    assert_eq!(h.state().settings.theme, "system", "System is the default");
+    let drawn_dark = |h: &Harness<'static, CraftApp>| h.ctx.global_style().visuals.dark_mode;
+    for (system, kind) in [(Light, ThemeKind::StudioLight), (Dark, ThemeKind::Studio), (Light, ThemeKind::StudioLight)] {
+        h.input_mut().system_theme = Some(system);
+        h.run_steps(2);
+        assert_eq!(h.state().theme_kind(), kind, "System with the system {system:?}");
+        assert_eq!(drawn_dark(&h), kind == ThemeKind::Studio, "drawn to match the system {system:?}");
+    }
+    // A chosen theme overrides the system's appearance as it changes.
+    for (chosen, kind) in [("studio", ThemeKind::Studio), ("studio-light", ThemeKind::StudioLight)] {
+        h.state_mut().settings.theme = chosen.into();
+        for system in [Light, Dark, Light] {
+            h.input_mut().system_theme = Some(system);
+            h.run_steps(2);
+            assert_eq!(h.state().theme_kind(), kind, "{chosen} with the system {system:?}");
+            assert_eq!(drawn_dark(&h), kind == ThemeKind::Studio, "{chosen} drawn with the system {system:?}");
+        }
+    }
+}
+
 #[test]
 fn settings_window_tabs_draw() {
     let mut h = harness(|| {
@@ -1662,9 +2453,17 @@ fn settings_window_tabs_draw() {
         h.run_steps(2);
         assert_eq!(edge(&h), right, "the Settings window changed width on {tab}");
     }
+    // System is the default; picking a theme keeps it, and System can be picked again.
+    assert_eq!(h.state().settings.theme, "system");
     h.get_by_label("Studio Light").click();
     h.run_steps(3);
     assert_eq!(h.state().settings.theme, "studio-light");
+    assert_eq!(h.state().theme_kind(), craft_anything_ui_egui::theme::ThemeKind::StudioLight);
+    // Language says "System" too when none is chosen: take the one on Studio's line.
+    let line = h.get_by_label("Studio").rect().center().y;
+    h.query_all_by_label("System").find(|n| (n.rect().center().y - line).abs() < 4.0).expect("System beside Studio").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.theme, "system");
 
     // At the same window size, the same tab keeps its content bounds with and without scrolling.
     let content_bounds = |overflow: bool| {
@@ -1725,6 +2524,103 @@ fn settings_controls_change_builds_art_and_studying() {
     h.get_by_label("Run to study").click();
     h.run_steps(2);
     assert!(h.state().settings.runtime_study);
+}
+
+/// #2153: arguments in square brackets that aren't a list of quoted words are refused with a
+/// sentence saying what's taken, and Add does nothing until they're fixed.
+#[test]
+fn a_plugins_bad_argument_list_is_refused_until_fixed() {
+    use egui_kittest::kittest::NodeT;
+    const PROBLEM: &str =
+        r#"Arguments in square brackets must be a list of quoted words, like ["--port", "8080"]. Or leave out the brackets and separate them with spaces."#;
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("Plugins").click();
+    h.run_steps(3);
+    for (field, text) in [("Plugin id", "ls"), ("Plugin command or address", "server"), ("Plugin arguments", r#"["--stdio", "--port",]"#)] {
+        h.get_by_label(field).focus();
+        h.run_steps(1);
+        h.get_by_label(field).type_text(text);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().state.plugin_form.args, r#"["--stdio", "--port",]"#);
+    h.get_by_label(PROBLEM);
+    assert!(h.get_by_label("Add").accesskit_node().is_disabled(), "Add is off while the list is bad");
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    assert_eq!(h.state().state.plugin_form.id, "ls", "a click on Add leaves the form as it is");
+    assert_eq!(h.state().state.plugin_form.params(), None);
+    // Fixed (the trailing comma gone), the message goes and the plugin's arguments are the list.
+    h.state_mut().state.plugin_form.args = r#"["--stdio", "--port"]"#.into();
+    h.run_steps(3);
+    assert!(h.query_by_label(PROBLEM).is_none(), "the message goes once the list is fixed");
+    assert!(!h.get_by_label("Add").accesskit_node().is_disabled(), "Add is on once the list is fixed");
+    assert_eq!(h.state().state.plugin_form.params(), Some(serde_json::json!({"id": "ls", "command": "server", "args": ["--stdio", "--port"]})));
+}
+
+/// #2153: a plugin whose program isn't there is refused with the form kept to fix it, and Test
+/// says so without adding anything. A .wasm file has no server to test.
+#[test]
+fn a_plugin_is_checked_and_tested_before_its_added() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("Plugins").click();
+    h.run_steps(3);
+    assert!(h.get_by_label("Test").accesskit_node().is_disabled(), "nothing to test yet");
+    h.state_mut().state.plugin_form.id = "docs".into();
+    h.state_mut().state.plugin_form.place = "craft-anything-no-such-plugin-server".into();
+    h.run_steps(2);
+    h.get_by_label("Add").click();
+    assert!(wait(&mut h, |a| a.state.toasts.iter().any(|(t, err)| *err && t.contains("isn't on this computer"))), "{:?}", h.state().state.toasts);
+    assert_eq!(h.state().state.plugin_form.place, "craft-anything-no-such-plugin-server", "kept to be fixed");
+    assert!(h.state().settings.plugins.mcp.is_empty());
+    h.state_mut().state.toasts.clear();
+    // The message's going moves the form; click where Test is now.
+    h.run_steps(2);
+    h.get_by_label("Test").click();
+    assert!(wait(&mut h, |a| a.state.toasts.iter().any(|(t, err)| *err && t.starts_with("The plugin's test failed."))), "{:?}", h.state().state.toasts);
+    assert!(h.state().settings.plugins.mcp.is_empty(), "a test adds nothing");
+    h.state_mut().state.plugin_form.place = "/plugins/words.wasm".into();
+    h.run_steps(2);
+    assert!(h.get_by_label("Test").accesskit_node().is_disabled(), "a .wasm file has no server to start");
+}
+
+/// The form is emptied once its plugin is added, unless it was changed while the add ran: then
+/// the new entry stays.
+#[test]
+fn a_plugin_typed_while_another_is_added_is_kept() {
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("Plugins").click();
+    h.run_steps(3);
+    let program = std::env::current_exe().unwrap().display().to_string();
+    let add = |h: &mut Harness<'_, CraftApp>, id: &str| {
+        h.state_mut().state.plugin_form.id = id.into();
+        h.state_mut().state.plugin_form.place = program.clone();
+        h.run_steps(2);
+        h.get_by_label("Add").click();
+        h.run_steps(1);
+    };
+    add(&mut h, "first");
+    h.state_mut().state.plugin_form.id = "second".into();
+    assert!(wait(&mut h, |a| a.settings.plugins.mcp.iter().any(|p| p.id == "first")), "{:?}", h.state().state.toasts);
+    assert_eq!(h.state().state.plugin_form.id, "second", "the entry typed meanwhile is kept");
+    add(&mut h, "third");
+    assert!(wait(&mut h, |a| a.settings.plugins.mcp.iter().any(|p| p.id == "third")), "{:?}", h.state().state.toasts);
+    assert!(h.state().state.plugin_form.id.is_empty(), "the added entry is cleared");
 }
 
 #[test]
@@ -1811,6 +2707,67 @@ fn a_note_waiting_for_the_builder_can_be_taken_back_into_the_prompt_box() {
     h.state_mut().pause();
     assert!(runs.finish(&a.root));
     h.run_steps(2);
+}
+
+/// R5.3: a failed run says beside Try again what it used, its cost only when every turn reported
+/// one, and the next run counts only its own turns.
+#[test]
+fn a_failed_run_shows_what_it_used_beside_try_again() {
+    use craft_anything_ai::AgentEvent;
+    use craft_anything_ai::rebuild::{RunEvent, StandIns};
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use egui_kittest::kittest::NodeT;
+    let d = tempfile::tempdir().unwrap();
+    let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+    let runs = StandIns::new();
+    let (dir, r) = (d.path().to_path_buf(), runs.clone());
+    let mut h = harness(move || stand_in_app(dir, &r));
+    h.run_steps(2);
+    h.state_mut().open_workspace(a.clone());
+    h.state_mut().follow_up(Some("Add tags".into()));
+    h.run_steps(2);
+    let turn = |cost_usd| {
+        RunEvent::Agent(AgentEvent::TurnDone {
+            backend: "Claude Code".into(),
+            input_tokens: 9_000,
+            output_tokens: 3_000,
+            tokens_unknown: false,
+            cost_usd,
+            cost_is_estimate: true,
+        })
+    };
+    let fail = |runs: &StandIns| {
+        let message = "The builder stopped.".to_string();
+        assert!(runs.send(&a.root, RunEvent::Agent(AgentEvent::Error { message: message.clone(), remediation: None, log: None })));
+        assert!(runs.send(&a.root, RunEvent::Finished { ok: false, message, paused: false }));
+    };
+    let used = |h: &Harness<'_, CraftApp>| {
+        h.query_all_by_label_contains("This run used").map(|n| n.accesskit_node().label().or_else(|| n.value()).unwrap_or_default()).collect::<Vec<_>>()
+    };
+
+    assert!(runs.send(&a.root, turn(Some(0.25))));
+    assert!(runs.send(&a.root, turn(Some(0.25))));
+    fail(&runs);
+    h.run_steps(3);
+    let shown = used(&h);
+    assert!(shown.len() == 1 && shown[0].contains("24k tokens") && shown[0].contains("$0.50"), "{shown:?}");
+
+    // Try again: one turn with no cost of its own, so tokens only, and only this run's.
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    assert!(used(&h).is_empty(), "nothing beside a run that is working");
+    assert!(runs.send(&a.root, turn(None)));
+    fail(&runs);
+    h.run_steps(3);
+    let shown = used(&h);
+    assert!(shown.len() == 1 && shown[0].contains("12k tokens") && shown[0].contains("isn't known") && !shown[0].contains('$'), "{shown:?}");
+
+    // A run that ended before any turn finished used nothing it can say.
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    fail(&runs);
+    h.run_steps(3);
+    assert!(used(&h).is_empty(), "{:?}", used(&h));
 }
 
 #[test]
@@ -1953,8 +2910,13 @@ fn the_prompt_box_is_laid_out_with_its_new_height_in_the_frame_it_grows() {
     h.run_steps(2);
     h.state_mut().open_workspace(a);
     h.run_steps(3);
-    let bottom = |h: &Harness<'static, CraftApp>| h.get_by_label("Ask for a change").rect().max.y;
-    let before = bottom(&h);
+    let field = |h: &Harness<'static, CraftApp>| h.get_by_label("Ask for a change").rect();
+    let bottom = |h: &Harness<'static, CraftApp>| field(h).bottom();
+    let draft_rects = |h: &Harness<'static, CraftApp>| painted_draft(h, &h.state().state.project_input);
+    let send_bottom = |h: &Harness<'static, CraftApp>| h.get_by_label("Send (Enter)").rect().bottom();
+    let compact = field(&h);
+    let before = compact.bottom();
+    let before_send = send_bottom(&h);
     // Five more lines at once: the very next frame shown already has the taller box in place,
     // not one laid out with last frame's height (which pushed it off the bottom, then back).
     h.state_mut().state.project_input = "one
@@ -1966,9 +2928,40 @@ six"
     .into();
     h.step();
     let after = bottom(&h);
+    let (draft, clip) = draft_rects(&h);
+    assert!(draft.top() >= clip.top() && draft.bottom() <= clip.bottom(), "all six lines should be visible: draft {draft:?}, clip {clip:?}");
     h.run_steps(3);
     assert!((after - bottom(&h)).abs() < 0.5, "the box didn't move after the frame it grew in: {after} then {}", bottom(&h));
     assert!((after - before).abs() < 0.5, "it grows upwards, keeping its bottom edge: {before} then {after}");
+
+    h.state_mut().state.project_input = "A long prompt wraps without hard line breaks. ".repeat(100);
+    h.run_steps(3);
+    let (draft, clip) = draft_rects(&h);
+    assert!(draft.height() > clip.height() && clip.height() > 180.0, "soft wraps fill the box and scroll at the cap: draft {draft:?}, clip {clip:?}");
+    assert!((send_bottom(&h) - before_send).abs() < 0.5, "overflow leaves Send in place");
+
+    h.state_mut().state.project_input.clear();
+    h.run_steps(3);
+    assert!((field(&h).height() - compact.height()).abs() < 0.5, "clearing restores the compact box");
+}
+
+#[test]
+fn a_long_draft_leaves_send_visible_below_the_plan_in_a_short_window() {
+    use craft_anything_ui_egui::state::{FeedItem, PlanStatus, PlanStep};
+    let mut h = harness_sized(egui::vec2(760.0, 650.0), || {
+        let mut app = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut app);
+        let steps = (1..=40).map(|n| PlanStep { text: format!("Step {n}"), doing: String::new(), status: PlanStatus::Todo }).collect();
+        app.state.feed.push(FeedItem::Plan(steps));
+        app
+    });
+    h.run_steps(6);
+    let before = h.get_by_label("Send (Enter)").rect();
+    assert!(before.bottom() <= 650.0, "Send starts in the window: {before:?}");
+    h.state_mut().state.project_input = ["A long draft in a short pane."; 60].join("\n");
+    h.run_steps(6);
+    let after = h.get_by_label("Send (Enter)").rect();
+    assert!(after.bottom() <= 650.0, "Send stays in the window: {after:?}");
 }
 
 #[test]
@@ -2133,6 +3126,34 @@ fn a_big_cost_doesnt_paint_over_its_caption() {
     assert!(!caption.intersects(value), "{caption:?} and {value:?}");
 }
 
+/// R5.3: an unreadable usage record stops every count; the project says so and sets it aside.
+#[test]
+fn an_unreadable_usage_record_is_set_aside_from_the_project_and_counted_again() {
+    use craft_anything_engine::workspace::{TargetRef, USAGE_FILE, USAGE_SET_ASIDE, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    // A real project folder: the tool opens it.
+    let root = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap().root;
+    std::fs::write(root.join(USAGE_FILE), b"{ not json").unwrap();
+    let r = root.clone();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        if let Some(ws) = a.workspace.as_mut() {
+            ws.root = r.clone();
+        }
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("Builds aren't counted while this record can't be read.");
+    h.get_by_label("Set it aside and count again").click();
+    assert!(wait(&mut h, |a| a.usage.get(&root).is_some_and(|u| !u.unreadable)));
+    assert_eq!(std::fs::read(root.join(USAGE_SET_ASIDE)).unwrap(), b"{ not json");
+    h.run_steps(2);
+    assert!(h.query_by_label("Set it aside and count again").is_none());
+    h.get_by_label("Time spent");
+    assert!(h.get_all_by_label("Unknown").count() >= 2, "what came before isn't known");
+}
+
 #[test]
 fn ghidras_memory_is_automatic_until_the_person_sets_it() {
     let mut h = harness_sized(egui::vec2(1280.0, 1000.0), || {
@@ -2266,6 +3287,103 @@ fn a_running_build_says_what_it_is_on_and_opens_up_into_its_activity() {
     assert!(runs.finish(&ws.root));
     h.run_steps(3);
     h.get_by_label("What happened in this build");
+}
+
+/// The details box at the bottom of a long feed keeps its own height (it was squeezed to about
+/// three lines), long lines wrap when asked, its edge changes its height, and it opens in a
+/// window of its own that goes when closed.
+#[test]
+fn the_build_details_box_keeps_its_height_wraps_and_opens_in_its_own_window() {
+    use craft_anything_ai::rebuild::{RunEvent, RunSet, StandIns};
+    use craft_anything_ai::{AgentEvent, AiConfig, BackendConfig, BackendEntry, BackendKind, BackendOptions};
+    use craft_anything_engine::workspace::{Step, TargetRef, Workspace};
+    use craft_anything_ui_egui::activity_box::{LINE, Look};
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+    let runs = StandIns::new();
+    let (dir, starter) = (d.path().to_path_buf(), runs.starter());
+    let mut h = harness(move || {
+        let engine = demo::engine(Mode::Beginner, true);
+        let mut cfg = AiConfig::default();
+        let agent = BackendConfig {
+            name: "Claude Code".into(),
+            kind: BackendKind::AgentCli,
+            model: "claude-code".into(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
+        };
+        cfg.upsert(BackendEntry { config: agent, options: BackendOptions::default() });
+        engine.session().settings.ai = cfg.to_table().unwrap();
+        let mut app = demo::app(engine);
+        app.settings.projects_dir = Some(dir);
+        app.runs = RunSet::new(1).with_starter(starter);
+        app
+    });
+    h.run_steps(2);
+    h.state_mut().open_workspace(ws.clone());
+    h.state_mut().continue_build();
+    h.run_steps(2);
+    // A feed taller than the window, and more lines than the box shows.
+    let said: String = (0..60).map(|i| format!("Paragraph {i} of what the builder said.\n\n")).collect();
+    assert!(runs.send(&ws.root, RunEvent::Agent(AgentEvent::TextDelta { text: said })));
+    for i in 0..40 {
+        assert!(runs.send(&ws.root, RunEvent::Step { step: Step::Build, text: format!("Building part {i}…") }));
+        let input = serde_json::json!({"command": format!("echo step-{i:02}")});
+        assert!(runs.send(&ws.root, RunEvent::Agent(AgentEvent::ToolStarted { call_id: format!("c{i}"), tool: "Bash".into(), input })));
+    }
+    let long = format!("cargo build --release --features {}", "a-long-feature,".repeat(30));
+    let input = serde_json::json!({"command": long});
+    assert!(runs.send(&ws.root, RunEvent::Agent(AgentEvent::ToolStarted { call_id: "long".into(), tool: "Bash".into(), input })));
+    h.run_steps(3);
+    h.get_by_label("More detail").click();
+    // It opens over a few frames.
+    h.run_steps(12);
+    // From its title to the grip under it: ten lines and the card's edges.
+    let tall = h.get_by_label("Drag to change the height").rect().top() - h.get_by_label("More detail").rect().bottom();
+    assert!(tall >= 10.0 * LINE, "the box is {tall} points tall at the bottom of a long feed");
+    let id = egui::Id::new(("run_details", &ws.root));
+    assert_eq!(Look::of(&h.ctx, id), Look::default());
+
+    // One line, not cut off: the box scrolls sideways.
+    // The box's line, under the status row's "Now: Running…".
+    let long_line = |h: &Harness<'static, CraftApp>| {
+        h.query_all_by_label_contains("Running cargo build --release").map(|n| n.rect()).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+    };
+    assert!(long_line(&h).height() <= LINE + 1.0, "{:?}", long_line(&h));
+    h.get_by_label("Wrap long lines").click();
+    h.run_steps(3);
+    assert!(Look::of(&h.ctx, id).wrap);
+    assert!(long_line(&h).height() > LINE * 1.5, "wrapped: {:?}", long_line(&h));
+
+    // The edge: arrow keys while it has focus.
+    h.get_by_label("Drag to change the height").focus();
+    // egui keeps the arrows for a widget from its second frame with focus.
+    h.run_steps(2);
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    assert_eq!(Look::of(&h.ctx, id).height, Look::default().height + 3.0 * LINE);
+    // The feed keeps its bottom in view, so the taller box moves up over the next frames.
+    h.run_steps(4);
+
+    // Its own window, here inside the app (tests have one window), until it's closed.
+    h.get_by_label("Open in its own window").hover();
+    h.run_steps(1);
+    h.get_by_label("Open in its own window").click();
+    h.run_steps(3);
+    assert_eq!(h.state().activity_windows.len(), 1);
+    let window = h.get_by_label("Alpha: build activity").rect();
+    // The window's own Close, not the title bar's.
+    h.query_all_by_label("Close").find(|n| window.contains_rect(n.rect())).unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().activity_windows.is_empty());
+    assert!(h.query_by_label("Alpha: build activity").is_none());
+    // The box is still at its newest line (a button over its scroll bar sent it to the top).
+    let grip = h.get_by_label("Drag to change the height").rect();
+    let last = long_line(&h);
+    assert!(last.bottom() <= grip.top() && last.bottom() > grip.top() - 3.0 * LINE, "{last:?} above {grip:?}");
 }
 
 #[test]
@@ -3399,4 +4517,137 @@ fn engines_page_says_when_no_android_sdk_was_found() {
     assert_eq!(h.state().android_sdk, Some(Default::default()));
     h.get_by_label("Install Android Studio, or set the adb path below.");
     assert!(h.query_by_label("Found on this computer").is_none());
+}
+
+/// #1300: the app's version can be seen on every system, under Settings → About at the bottom of
+/// the tab list (only macOS has an About in its menu bar).
+#[test]
+fn settings_about_shows_the_apps_version() {
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(3);
+    let safety = h.get_by_label("Safety").rect();
+    let about = h.get_by_label("About").rect();
+    assert!(about.top() > safety.bottom() + 40.0, "About sits apart at the bottom of the list");
+    h.get_by_label("About").click();
+    h.run_steps(3);
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    h.get_by_label(&version);
+    // A button copies it, so a keyboard can too (selectable labels aren't in egui's Tab order).
+    h.get_by_label("Copy the version").click();
+    h.step();
+    let copied = h.output().platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if *t == version));
+    assert!(copied, "the button copies the version");
+
+    // The keyboard path: Tab from the About tab reaches the button, and Enter or Space copies.
+    // `key_press` queues the key's press and release, and `step` runs a frame for each, so the
+    // press is sent alone to read the frame it lands in.
+    h.get_by_label("About").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Copy the version").is_focused(), "Tab reaches the copy button");
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let event = |pressed| egui::Event::Key { key, pressed, modifiers: egui::Modifiers::NONE, repeat: false, physical_key: None };
+        h.event(event(true));
+        h.step();
+        let copied = h.output().platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if *t == version));
+        assert!(copied, "{key:?} on the button copies the version");
+        h.event(event(false));
+        h.step();
+    }
+}
+
+/// A workspace member's build lands in the workspace's `target/`, outside the app: the Project
+/// screen finds it by reading the files (no process is started for it), so Play and "Pin this
+/// build" show. Another project's program of the same name there doesn't count.
+#[test]
+fn a_workspace_members_build_shows_play_on_the_project_screen() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(&d.path().join("projects"), "Snake", "A snake game in Rust", TargetRef::None).unwrap();
+    std::fs::write(ws.root.join("Cargo.toml"), "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n").unwrap();
+    let app = ws.app_dir();
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"snake\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let exe = if cfg!(windows) { "snake.exe" } else { "snake" };
+    let program = ws.root.join("target/debug").join(exe);
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let record = |source: &std::path::Path| {
+        let source = std::path::absolute(source).unwrap();
+        std::fs::write(program.with_extension("d"), format!("{}: {}\n", program.display(), source.display())).unwrap();
+    };
+    let other = d.path().join("other/src/main.rs");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "fn main() {}\n").unwrap();
+    record(&other);
+    let (decoy_ws, root) = (ws.clone(), ws.root.clone());
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.open_workspace(decoy_ws);
+        a
+    });
+    assert!(wait(&mut h, |a| a.facts.root == root), "the project is read");
+    assert!(!h.state().facts.program, "another project's program of that name isn't this one's");
+
+    record(&app.join("src/main.rs"));
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.open_workspace(ws);
+        a
+    });
+    assert!(wait(&mut h, |a| a.facts.program), "the member's build is found");
+    h.run_steps(2);
+    h.get_by_label("Pin this build");
+}
+
+/// The Project screen looks where the session's given environment says Cargo builds
+/// (`CARGO_TARGET_DIR` here), not where this test process's environment does.
+#[test]
+fn the_project_screen_looks_where_the_sessions_cargo_environment_says() {
+    use craft_anything_engine::outputs::CargoEnv;
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(&d.path().join("projects"), "Snake", "A snake game in Rust", TargetRef::None).unwrap();
+    let app = ws.app_dir();
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"snake\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let shared = d.path().join("shared");
+    let exe = if cfg!(windows) { "snake.exe" } else { "snake" };
+    let program = shared.join("debug").join(exe);
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let source = std::path::absolute(app.join("src/main.rs")).unwrap();
+    std::fs::write(program.with_extension("d"), format!("{}: {}\n", program.display(), source.display())).unwrap();
+    let opened = |env: CargoEnv| {
+        let (ws, root) = (ws.clone(), ws.root.clone());
+        let mut h = harness(move || {
+            let engine = demo::engine(Mode::Beginner, true);
+            engine.session().cargo_env = Some(env);
+            let mut a = demo::app(engine);
+            a.open_workspace(ws);
+            a
+        });
+        assert!(wait(&mut h, |a| a.facts.root == root), "the project is read");
+        h
+    };
+    assert!(!opened(CargoEnv::default()).state().facts.program, "nothing names the shared folder");
+    let mut h = opened(CargoEnv { target_dir: Some(shared.into()), ..CargoEnv::default() });
+    assert!(wait(&mut h, |a| a.facts.program), "the build the given CARGO_TARGET_DIR holds is found");
 }

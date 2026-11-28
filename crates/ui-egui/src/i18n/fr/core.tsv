@@ -1081,6 +1081,12 @@ Current document	Document actuel
 Cursor address	Adresse du curseur
 Cursor function	Fonction du curseur
 Cutter command	Commande de découpe
+Kuna function inventory	Inventaire des fonctions Kuna
+Kuna decompile	Décompilation Kuna
+Kuna cross-references	Références croisées Kuna
+Kuna strings	Chaînes Kuna
+Kuna project export	Export de projet Kuna
+Kuna decompiler	Décompilateur Kuna
 DOS load image	Image de chargement DOS
 Databases	Bases de données
 Decode a radio recording	Décoder un enregistrement radio

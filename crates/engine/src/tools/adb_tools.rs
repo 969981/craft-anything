@@ -291,12 +291,12 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "adb_app_force_stop",
             "Force-stop an app",
-            "Force-stop a package with `am force-stop`. Changes the device.",
+            "Force-stop a package with `am force-stop`, or clear its data with `pm clear` when `clear_data` is true (which also stops it). Changes the device.",
             "Make an app on the phone stop running.",
             Adb,
             device_write,
             eng,
-            schema_of::<PackageParams>,
+            schema_of::<ForceStopParams>,
             adb_app_force_stop,
         ),
     ]
@@ -388,6 +388,17 @@ struct PackageParams {
     serial: String,
     /// Package name (e.g. com.example.app).
     package: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ForceStopParams {
+    serial: String,
+    /// Package name (e.g. com.example.app).
+    package: String,
+    /// Clear the app's own saved data with `pm clear` (also stops the app), so a replay starts fresh.
+    #[serde(default)]
+    clear_data: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1349,15 +1360,30 @@ fn extra_fragment(key: &str, ty: ExtraType, value: &str) -> Result<String, ToolE
     })
 }
 
+fn clear_data(adb: &Adb, serial: &str, package: &str) -> Result<(), ToolError> {
+    ensure_online(adb, serial)?;
+    let out = adb.shell(serial, &format!("pm clear {package}"))?;
+    let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
+    if !combined.contains("Success") || combined.contains("Error") || combined.contains("Exception") {
+        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("pm clear failed: {}", tail_text(&combined).trim())));
+    }
+    Ok(())
+}
+
 fn adb_app_force_stop(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
-    let p: PackageParams = parse_params(params)?;
+    let p: ForceStopParams = parse_params(params)?;
     let serial = serial_of(&p.serial)?;
     let package = adb::validate_package(&p.package)?;
     let adb = adb_for(ctx)?;
-    force_stop(&adb, serial, package)?;
-    let e = dev_ev(ctx, "adb_app_force_stop", serial, json!({"serial": serial, "package": package}))
-        .result(json!({"package": package}))
-        .summary(format!("Force-stopped {package}."))
+    if p.clear_data {
+        clear_data(&adb, serial, package)?;
+    } else {
+        force_stop(&adb, serial, package)?;
+    }
+    let summary = if p.clear_data { format!("Cleared data and stopped {package}.") } else { format!("Force-stopped {package}.") };
+    let e = dev_ev(ctx, "adb_app_force_stop", serial, json!({"serial": serial, "package": package, "clear_data": p.clear_data}))
+        .result(json!({"package": package, "cleared": p.clear_data}))
+        .summary(summary)
         .limitation(Limitation::new("device_changed", "This stopped an app on the device."))
         .coverage(Coverage::complete(1))
         .build()?;

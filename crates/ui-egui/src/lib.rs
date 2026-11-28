@@ -1151,10 +1151,48 @@ impl CraftApp {
                 self.preview.clone_from(&url);
                 self.open_url = url;
             }
+            ("project_play", Ok(v)) if v["on"].as_str() == Some("android") || v["serial"].as_str().is_some() => {
+                let device = match (v["avd"].as_str(), v["serial"].as_str()) {
+                    (Some(avd), Some(serial)) => format!("{avd} ({serial})"),
+                    (Some(avd), None) => avd.to_string(),
+                    (None, Some(serial)) => serial.to_string(),
+                    (None, None) => "Android".to_string(),
+                };
+                self.toast(i18n::trf("Running on {device}.", &[("device", &device)]), false);
+            }
             ("project_play", Ok(v)) if v["already_running"].as_bool() == Some(true) => self.toast(tr("It's already open."), false),
             ("project_play", Ok(v)) if !v["closed_at_once"].is_null() => self.toast(pins::quit_at_once(&v), true),
             ("project_play", Ok(_)) => self.toast(tr("Starting… it opens in its own window."), false),
+            ("project_play", Err(e)) if e.details.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str) == Some("device_choice_needed") => {
+                let project = params.get("project").and_then(Value::as_str).map(PathBuf::from).or_else(|| self.workspace.as_ref().map(|w| w.root.clone()));
+                let devices: Vec<state::AndroidDeviceOption> = e
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("devices"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| {
+                        let serial = c.get("serial")?.as_str()?.to_string();
+                        let avd = c.get("avd").and_then(Value::as_str).filter(|s| !s.is_empty());
+                        let model = c.get("model").and_then(Value::as_str).filter(|s| !s.is_empty());
+                        let device = avd.unwrap_or(&serial).to_string();
+                        let label = match (avd, model) {
+                            (Some(a), _) => format!("{a} ({serial})"),
+                            (None, Some(m)) => format!("{m} ({serial})"),
+                            (None, None) => serial.clone(),
+                        };
+                        Some(state::AndroidDeviceOption { serial, label, device })
+                    })
+                    .collect();
+                if let Some(project) = project.filter(|_| !devices.is_empty()) {
+                    self.state.modal = Some(state::Modal::AndroidDevicePicker(state::AndroidDeviceChoice { project, devices, selected: 0, remember: false }));
+                } else {
+                    self.toast(format!("{} {}", tr("Couldn't start it."), e.for_people()), true);
+                }
+            }
             ("project_play", Err(e)) => self.toast(format!("{} {}", tr("Couldn't start it."), e.for_people()), true),
+            ("adb_default_device_set", Ok(_)) => {}
             ("project_assets_budget" | "project_assets_allow", Ok(_)) => self.assets_changed(),
             (craft_anything_engine::tools::project_tools::USAGE_RESET_TOOL, r) => self.usage_reset(r),
             ("rebuild_question_ask", r) => self.question_done(r),

@@ -374,6 +374,9 @@ fn adb_walkthrough_record(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput
             return Err(ToolError::invalid("output_directory must be an absolute path."));
         }
         let file = given.join("walkthrough.json");
+        if !file.is_file() {
+            return Err(ToolError::new(ErrorCode::NotFound, format!("{} has no walkthrough.json to append to.", given.display())));
+        }
         let doc: Value =
             serde_json::from_slice(&read_capped(&file, MAX_SAVED)?).map_err(|e| ToolError::invalid(format!("{} isn't JSON: {e}", file.display())))?;
         appendable(&doc, serial, p.steps.len())?;
@@ -540,8 +543,8 @@ fn acted_on(tree: &Value, with_ids: bool) -> impl Iterator<Item = (String, &Valu
         .map(move |n| {
             let class = text(n, "class");
             let short = class.rsplit('.').next().unwrap_or_default().to_string();
-            let name =
-                if with_ids { format!("{short} {} \"{}\"", text(n, "resource_id"), text(n, "label")) } else { format!("{short} \"{}\"", text(n, "label")) };
+            let id = text(n, "resource_id");
+            let name = if with_ids && !id.is_empty() { format!("{short} {id} \"{}\"", text(n, "label")) } else { format!("{short} \"{}\"", text(n, "label")) };
             (name, n)
         })
 }
@@ -656,7 +659,7 @@ fn compare_capture(old_dir: &Path, old: Option<&Value>, new_dir: &Path, new: &Va
         (Some(a), Some(b)) => compare_layout(a, b, !other_app, size(&old_png, &old_tree), size(&new_png, &new_tree)),
         _ => None,
     };
-    let picture_identical = match (&old_png, &new_png) {
+    let picture_bytes_identical = match (&old_png, &new_png) {
         (Some(a), Some(b)) => Some(a == b),
         _ => None,
     };
@@ -680,7 +683,7 @@ fn compare_capture(old_dir: &Path, old: Option<&Value>, new_dir: &Path, new: &Va
         "layout_changed": moved.as_ref().map(|m| !m.is_empty()),
         "controls_moved": moved.as_ref().map(Vec::len),
         "moved": moved.iter().flatten().take(MAX_LISTED).collect::<Vec<_>>(),
-        "picture_identical": picture_identical,
+        "picture_bytes_identical": picture_bytes_identical,
         "picture_changed": picture_changed,
         "picture": picture,
     })
@@ -959,6 +962,19 @@ mod tests {
         }
         assert!(!d.path().join("new").exists());
         // The walk on disk is as it was.
+        // Adding to a folder with no walkthrough.json fails with NotFound and a plain message, not a raw OS error.
+        let empty = d.path().join("no-walk");
+        std::fs::create_dir_all(&empty).unwrap();
+        let err = e
+            .call(
+                WALKTHROUGH_TOOL,
+                json!({"serial": "emulator-5554", "output_directory": empty.display().to_string(), "steps": [{"action": "wait", "ms": 100}], "append": true}),
+                opts(),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert!(err.message.contains("walkthrough.json"), "{}", err.message);
+
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(walk.join("walkthrough.json")).unwrap()).unwrap(), good);
     }
 
@@ -997,9 +1013,9 @@ mod tests {
         std::fs::write(b.path().join("step-01.png"), b"png").unwrap();
         let cap = |pkg: &str| json!({"index": 1, "controls": "step-01.json", "screenshot": "step-01.png", "package": pkg});
         let c = compare_capture(a.path(), Some(&cap("app")), b.path(), &cap("app"), false);
-        assert_eq!((c["changed"].as_bool(), c["same_app"].as_bool(), c["picture_identical"].as_bool()), (Some(true), Some(true), Some(true)));
-        assert_eq!(c["added"], json!(["Button  \"Help\""]));
-        assert_eq!(c["removed"], json!(["Button  \"Cancel\""]));
+        assert_eq!((c["changed"].as_bool(), c["same_app"].as_bool(), c["picture_bytes_identical"].as_bool()), (Some(true), Some(true), Some(true)));
+        assert_eq!(c["added"], json!(["Button \"Help\""]));
+        assert_eq!(c["removed"], json!(["Button \"Cancel\""]));
         let same = compare_capture(a.path(), Some(&cap("app")), a.path(), &cap("app"), false);
         assert_eq!(same["changed"].as_bool(), Some(false));
         assert_eq!(compare_capture(a.path(), Some(&cap("app")), a.path(), &cap("other"), false)["changed"].as_bool(), Some(true));

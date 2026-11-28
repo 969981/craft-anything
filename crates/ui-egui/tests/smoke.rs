@@ -4651,3 +4651,39 @@ fn the_project_screen_looks_where_the_sessions_cargo_environment_says() {
     let mut h = opened(CargoEnv { target_dir: Some(shared.into()), ..CargoEnv::default() });
     assert!(wait(&mut h, |a| a.facts.program), "the build the given CARGO_TARGET_DIR holds is found");
 }
+
+#[test]
+fn an_android_project_shows_run_on_android_and_a_device_picker() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_ui_egui::state::{AndroidDeviceChoice, AndroidDeviceOption, Modal};
+
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(&d.path().join("projects"), "Notes", "An Android notes app", TargetRef::None).unwrap();
+    let apk = ws.app_dir().join("app/build/outputs/apk/debug/app-debug.apk");
+    std::fs::create_dir_all(apk.parent().unwrap()).unwrap();
+    std::fs::write(&apk, b"apk").unwrap();
+    let root = ws.root.clone();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.open_workspace(ws);
+        a
+    });
+    assert!(wait(&mut h, |a| a.facts.root == root && a.facts.android), "the built APK is found");
+    h.run_steps(2);
+    h.get_by_label("Run on Android");
+
+    h.state_mut().state.modal = Some(Modal::AndroidDevicePicker(AndroidDeviceChoice {
+        project: root,
+        devices: vec![
+            AndroidDeviceOption { serial: "emulator-5554".into(), label: "Pixel_8 (emulator-5554)".into(), device: "Pixel_8".into() },
+            AndroidDeviceOption { serial: "R58M123".into(), label: "Galaxy S24 (R58M123)".into(), device: "R58M123".into() },
+        ],
+        selected: 0,
+        remember: false,
+    }));
+    h.run_steps(2);
+    h.get_by_label("Choose an Android device");
+    h.get_by_label("Pixel_8 (emulator-5554)");
+    h.get_by_label("Galaxy S24 (R58M123)");
+    h.get_by_label("Use this one next time");
+}

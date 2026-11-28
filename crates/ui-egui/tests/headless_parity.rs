@@ -78,6 +78,7 @@ const ACTIONS: &[Action] = &[
     a("continue_build",      "carry on a build that stopped part-way",         Cli("rebuild <target> <request> --continue-in --resume")),
     a("open_preview",        "open the built website in the browser",          Tool(&["project_preview"])),
     a("play",                "play the built game or start the built app",     Tool(&["project_play"])),
+    a("play_on_android",     "install and start the built Android APK on a device", Tool(&["project_play", "adb_default_device_set"])),
     a("ask_about_build",     "a question about the build, answered without building", Tool(&["rebuild_question_ask"])),
     a("set_questions",       "ask me, or let the builder decide its questions", Tool(&["project_questions_set"])),
     a("set_approval",        "what one kind of builder action gets: allow, ask or refuse", Tool(&["project_approvals_set"])),

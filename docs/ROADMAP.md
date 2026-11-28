@@ -4265,9 +4265,10 @@ Owner: maintainers · Status: in progress
       virtual device, started with a window; `InstallCheck` and `ScreenCheck` use the same code
       through a rule that never asks. Run on the emulator on 2026-11-13 from the CLI: none online,
       one online, a device named, a default set and cleared)
-- [ ] Play on Android in the desktop app: the "Run on Android" button calls `project_play` with
+- [x] Play on Android in the desktop app: the "Run on Android" button calls `project_play` with
       `on: "android"`, a picker for `device_choice_needed` with "use this one next time", and
-      toasts that name the device (strings in every catalog)
+      toasts that name the device (English strings in `awaiting.txt` per AGENTS.md rule 16;
+      covered by smoke and headless parity tests)
 - [ ] Play on Android, still to run live: several devices online (`device_choice_needed`), an
       emulator a check started without a window started again with one (same desktop session), an
       install refused for another signature (`install_failure`), a phone, and a rebuild run whose
@@ -4314,16 +4315,17 @@ Owner: open · Status: in progress
       and starts the original
 - [ ] A way to run only the study from the CLI: `rebuild` goes on to a build with any coding agent
       it finds, so checking a study means stopping the run by hand
-- [ ] Replay output: a control's name has two spaces when it has no id, and a picture's `identical`
+- [x] Replay output: a control's name has two spaces when it has no id, and a picture's `identical`
       sits beside the capture's `picture_identical` with the opposite value; adding to a walk in a
-      folder with none answers with the system's raw error
+      folder with none answers with the system's raw error (fixed: single space without id,
+      `picture_bytes_identical` for byte equality, `BadInput` when `walkthrough.json` is absent)
 - [ ] The study walk for split sets, `.xapk` and `.aab` targets (`adb_app_install` takes one APK)
 - [ ] Steps chosen by the studying AI through `adb_walkthrough_record` `append` (an extractor-style
       turn with its own token budget), to reach screens deeper than one tap from the first
 - [ ] Save the screen size in a walk and scale taps per device, so a walk replays on a device of
       another size (today the replay device must have the recording's shape)
-- [ ] `pm clear` the rebuild's own package before each replay, so every replay starts from the same
-      state
+- [x] `pm clear` the rebuild's own package before each replay, so every replay starts from the same
+      state (`adb_app_force_stop` `clear_data: true`, called by `ScreenCheck`)
 - [x] Run `ScreenCheck` live on a rebuild and its original (the same run, continued with a 3-tap walk
       recorded on the original: all 4 screens alike, 0 to 3)
 - [ ] The same check on more than one device profile

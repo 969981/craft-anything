@@ -334,8 +334,8 @@ impl Check for ScreenCheck {
         let Some(Pick::Use(serial)) = devices.ok().as_ref().map(check_pick) else {
             return Ok(unknown("The screens weren't compared: no device is connected.".into()));
         };
-        // Start the rebuild from its first screen, as the original's walk did.
-        let _ = cx.call("adb_app_force_stop", json!({"serial": serial, "package": package}));
+        // Clear and stop the rebuild before each replay so every run starts from the same first-launch state.
+        let _ = cx.call("adb_app_force_stop", json!({"serial": serial, "package": package, "clear_data": true}));
         if let Err(e) = cx.call("adb_app_launch", json!({"serial": serial, "package": package})) {
             return Ok(CheckResult::new(id, round, false, format!("{package} didn't start for the screen check: {}", e.message)));
         }

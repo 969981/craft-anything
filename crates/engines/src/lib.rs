@@ -29,6 +29,7 @@ pub mod rizin;
 pub mod table;
 #[cfg(feature = "wasm-plugins")]
 pub mod wasm_plugin;
+pub mod xcode;
 
 pub use table::{ArchiveFormat, ENGINES, ExternalEngine, Install, Pin};
 

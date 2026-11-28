@@ -97,6 +97,7 @@ pub const TOOLS: &[&str] = &[
     "engines_analysis_stop",
     "engines_adb_check",
     "engines_android_sdk_check",
+    "engines_xcode_check",
     "engines_apktool_check",
     "engines_jeb_check",
     "engines_tshark_check",

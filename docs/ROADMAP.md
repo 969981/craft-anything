@@ -4346,8 +4346,9 @@ Owner: maintainers · Status: in progress
 - [ ] An `ipa` target kind, so an opened `.ipa` is named as an iOS app rather than a ZIP:
       `TargetKind` is a closed enum matched in many places, so this needs the target-kind seam
       first
-- [ ] `engines_xcode_check` (macOS): Xcode, simulators and runtimes; on Windows and Linux it says
-      plainly that building and running iOS apps needs a Mac
+- [x] `engines_xcode_check` (macOS): Xcode, simulators and runtimes; on Windows and Linux it says
+      plainly that building and running iOS apps needs a Mac (`engines::xcode`, `xcode_tools`;
+      tested with stand-in runner for macOS and live on Windows; macOS live run still owed)
 - [ ] Simulator tools through `xcrun simctl`: list, boot, install, launch, screenshot
 - [ ] Swift + SwiftUI stack, an Xcode toolchain entry, and the install and screen checks on a
       simulator

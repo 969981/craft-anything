@@ -39,6 +39,8 @@ pub mod adb_tools;
 // The Android SDK and its virtual devices, read from folders.
 pub mod android_bundle_tools;
 pub mod android_sdk_tools;
+// Xcode and iOS simulators on this computer.
+pub mod xcode_tools;
 // Android virtual devices: list, start and stop.
 pub mod emulator_tools;
 // This computer's default Android device, for Play and the Android checks.
@@ -169,6 +171,7 @@ pub fn all() -> Vec<crate::ToolSpec> {
     v.extend(adb_tools::specs());
     v.extend(android_bundle_tools::specs());
     v.extend(android_sdk_tools::specs());
+    v.extend(xcode_tools::specs());
     v.extend(emulator_tools::specs());
     v.extend(android_device_tools::specs());
     v.extend(adb_ui_tools::specs());

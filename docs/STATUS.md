@@ -34,6 +34,7 @@ coverage and secrets passed. The companion CLI was built with locked dependencie
 |---|---|---|
 | Responsive Settings (R2.9) | The modal fits the viewport including its frame. Heading and Close stay outside the scrolling page; a narrow window gets scrolling tabs above stacked settings, while wider windows keep the left rail with vertical scrolling when needed. Save errors also scroll, starting in view for each failure, including an identical retry, without resetting ordinary scrolling. Settings owns its error presentation while open; stored errors still appear as normal toasts outside Settings. Populated server-model choices and their menus truncate long names within the page, preserving full identifiers and accessible labels. API-key rows stack according to measured translated control widths. Backend drafts and pending saves survive layout changes and new errors. Resizing keeps keyboard focus in view, including the selected tab when both fit. Page and interaction identities remain stable across rail orientations, preserving tab focus/activation and the request-rate cursor. Breakpoints live in the theme scale. Existing theme sizes, translations and settings representation are preserved. | Real egui layout regression in Beginner and Experienced after #1236: all seven tabs at 760×520 with actual 2× zoom (380×260 logical points), 900×600 and 1440×900, in English, Turkish and German. Also pointer/keyboard navigation, last-tab scrolling in both rail orientations, Close by mouse/Space/Escape, a theme save/load through an isolated file, populated plugin forms, long model choices and open menus, model selection without identifier loss, translated Save buttons at 360–500 points, repeated errors, full-app errors delivered while Settings is open (original text, page clipping, one painted copy, in-page dismissal), confirmation presentation and normal outside-Settings notification/dismissal, request-rate drafts and pending saves across the rail breakpoint in both directions, selected/focused tab resize cases in both orders, continued mid-string typing without refocusing, all seven tabs retaining focus and Enter activation across both rail orientations, a 900×260 → 380×260 → 900×260 round trip with General selected and About focused, Ghidra path draft/trailing space/focus/cursor and continued typing across row layouts, configured-backend long model values and menus with full-identifier selection, and resizing an open modal. English/Turkish/German rendered PNGs inspected on Linux. No native Windows/macOS or screen-reader run. |
 | Model and option save snapshots (R5.2) | Model changes and context-option saves return the complete numbered Settings snapshot used by refreshes. Older results cannot restore stale models or options; reversed saves on different backends retain both changes. Each backend's current save owns its pending controls, and rejected or superseded saves settle to the latest shown values. Restored context overrides are filtered against the selected model's loaded choices, while discovery still in flight preserves the saved value. | Four ordering regressions fail on the old handlers and pass with the shared snapshot path. Two review regressions fail when refresh or save settlement restores an unsupported context. Thirteen snapshot tests cover both completion orders, independent backends, pending controls, a replaced backend, failures and loaded/pending context choices. The full UI crate passes 290 unit/integration tests, including 122 smoke checks and headless parity, with one existing ignored test. Linux, Rust 1.100.0, two test threads; engine/UI optimization and debug info lowered for build resources, UI test debug sections stripped after a disk-full link failure. No interactive desktop, live model request or Windows/macOS run. |
+| Website study inventories | The builder's brief and visual check report unreadable or malformed page and opened-control inventories instead of treating them as empty. Absent optional route and state inventories remain supported, including a state study interrupted after capturing pictures but before its final inventory. Existing malformed records and dangling links still produce errors. Inventories use bounded regular-file reads before preview startup or replacement of earlier comparison results; recorded files remain untouched. The post-build carry-over notice reports damaged route inventories instead of presenting a partial page list. | Inventory regressions cover malformed JSON and record shapes, incomplete studies beside completed studies, non-files, dangling route/state links, the 1 MiB boundary, preserved input bytes and prior results, absent optional records, and existing pages and pictured/unpictured controls. No live browser comparison or new persisted format is claimed. |
 | Saved-builder replacement notices | Make, build starts and Just ask use the UI catalogs. Turkish wording reviewed and approved by native speaker @MacallanTheRoot; other languages retain English pending review. Just ask formats the answer's optional `builder_replacement.saved` and `.used` names literally, with the original notice as a fallback for older responses. The English `builder_notice` for CLI/MCP callers is unchanged. | Locale checks cover every registered locale, `tr-TR`, unsupported-language fallback, literal builder names, silent non-replacements, and successful/failed discovered-agent setup. Just ask regressions cover structured names independently of English wording; the AI regression checks the serialized names and unchanged English notice. No live AI build or Windows/macOS visual check. |
 | Target file signatures | File kinds are named from the shared craft-sniff table, pinned to craft-libs `070005125f0af1a5ae4a59002270e5849505bfc0`. The app still breaks ties that need its own parsers (managed PE, Java class versus a universal Mach-O, APK by name or manifest). Fat Mach-O files that start 0xCAFEBABF are recognized. Media and archives the table names, but this app does not inspect by kind, stay unknown. | Engine unit tests cover Mach-O, fat Mach-O including CAFEBABF, Java class versus fat, PE, JAR, empty ZIP, XML plist, PNG-as-unknown, scripts and text. Local clippy with warnings denied, xtask layers/locks/secrets, and the craft-anything-engine test suite (699 library tests plus the crate's integration tests) passed. |
 | Engine download redirects | Shared engine downloads require HTTPS on every redirect hop. A refused HTTP destination is not requested or included in the refusal diagnostic; existing hashes and file transactions are retained. | Six bounded local HTTP/TLS tests cover downgrade rejection with zero HTTP requests, HTTPS redirects, checksum success/failure, file preservation and cleanup, redirect cycles, initial HTTP and untrusted certificates. The downgrade regression records one HTTP request before the policy fix, zero after it. Tested on Windows; no live large engine installation claimed. |
@@ -558,6 +559,24 @@ coverage and secrets passed. The companion CLI was built with locked dependencie
 
 | Plan steps stopped at a run's end | A run that finishes (ready, failed or paused) marks still-open steps `Stopped` on the plan card instead of leaving them "Doing" until the card is folded (#504). The stopped steps stay in the saved conversation (`FEED_VERSION` 5); a later run's checklist updates the list again, and a plan left partly unticked still shows with its stopped steps | Regression tests in `ai::rebuild::feed` (ready, paused and no-checklist finishes, a later run taking the list over) and an engine save/load round trip of a stopped step; the checklist draws a warning circle for stopped steps. Not checked: a live desktop run |
 
+### Requested website language
+
+Website checks retain an explicit language choice from the initial request and delivered
+follow-ups, including an explicit return to the original language. The choice survives ordinary
+manifest saves, restart and project copies; changing it invalidates a kept check. Recognition
+accepts supported simple commands and locale tags, and leaves ambiguous or quoted requests alone.
+
+Word and heading comparison changes to a declared-language check only when the original capture
+shows a different language or script. Same-language requests, including case and regional
+variants, keep the usual missing-content feedback. Missing or invalid original-language evidence
+keeps text comparison and reports the uncertainty. A language declaration does not prove
+translation quality. Visual, structure, health and accessibility checks continue, including
+language measurements for routes with no reference screenshots. Unpaired translated controls
+remain unknown; pairing them is separate R2.7 work.
+
+This change uses the existing note delivery and queued-request recovery. Cross-process manifest
+coordination, persistent note identity and note completion are separate work.
+
 ### Builder retry policy
 
 Builder failures carry a typed reason through `Conversation::last_failure`. Typed authentication,
@@ -1021,11 +1040,17 @@ the local discovery API. Classification remains a name heuristic; it does not pr
 ## Quantized GGUF tensor ranges
 
 Model-header inspection calculates byte lengths for the supported Q4/Q5/Q8, K and IQ block
-formats, including their scales. A row must contain whole blocks; malformed row widths and
-overflowing shapes remain unknown with a diagnostic. Truncation checks include quantized
-payloads and use nonwrapping offset arithmetic. Synthetic headers cover all 21 supported
-quantized layouts, exact and short files, multiple rows, unknown types and overflowing offsets.
-Tensor data is not decoded, and no model inference was run for this change.
+formats, including their scales, and for TQ1_0, TQ2_0, MXFP4, NVFP4, Q1_0, Q2_0 and F8_E4M3.
+These seven newer layouts and their file-type hints are identified by name. A row must
+contain whole blocks; malformed row widths and overflowing shapes remain unknown with a
+diagnostic. GGUF F8_E4M3 is a one-byte floating-point type, with no packed-block alignment and no
+quantized label. Safetensors keeps its existing FP8 quantization labels. Truncation checks include
+quantized payloads and use nonwrapping offset arithmetic.
+Synthetic headers cover the previously recognized layouts, exact and short files, multiple
+rows, unknown types and overflowing offsets. Seven committed GGUF files generated from
+original weights by pinned official quantizers and the GGUF writer check the newer layouts
+against the official reader's payload sizes, including a cut inside each tensor's final block.
+The inspector reads headers; no tensor decoder or inference dependency is added.
 
 ## sBPF symbol record boundaries
 

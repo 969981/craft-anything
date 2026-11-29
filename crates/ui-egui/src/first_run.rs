@@ -381,7 +381,7 @@ mod tests {
     use super::*;
     use craft_anything_ai::BackendConfig;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn synthetic_reason() -> String {
         // Synthetic Windows path assembled from test literals, not from a real user or installation.

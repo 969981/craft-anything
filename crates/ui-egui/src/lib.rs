@@ -152,6 +152,7 @@ pub enum Route {
 pub struct BackendSnapshot {
     read: u64,
     backends: Vec<BackendConfig>,
+    prefer_local_builder: bool,
     builder: Option<String>,
     extractor: Option<String>,
     options: std::collections::BTreeMap<String, craft_anything_ai::BackendOptions>,
@@ -306,7 +307,7 @@ pub enum Done {
     Created {
         ws: Box<craft_anything_engine::workspace::Workspace>,
         request: String,
-        backend: String,
+        backend: Option<String>,
         /// Why the pictures couldn't be copied, if they couldn't.
         pictures: Option<String>,
         /// The folder already held a project: the request is its follow-up, not a new project's.
@@ -533,6 +534,7 @@ pub struct CraftApp {
     /// Whether `conversation` was started with workspace detachment (Beginner Ask vs workbench).
     conversation_detaches: bool,
     pub backends: Vec<BackendConfig>,
+    prefer_local_builder: bool,
     /// Each backend's options (an agent app's program and model), by name (Settings → AI).
     pub backend_options: std::collections::BTreeMap<String, craft_anything_ai::BackendOptions>,
     /// Agent apps whose saved program is gone, and the program that runs in its place (#721).
@@ -727,6 +729,7 @@ impl CraftApp {
             conversation: None,
             conversation_detaches: false,
             backends: Vec::new(),
+            prefer_local_builder: false,
             backend_options: Default::default(),
             program_replaced: Default::default(),
             model_picker: None,
@@ -1815,7 +1818,7 @@ impl CraftApp {
 
     /// Apply a whole hub read, keeping edits whose worker has not answered yet.
     fn apply_backends(&mut self, snapshot: BackendSnapshot) -> bool {
-        let BackendSnapshot { read, backends, builder, extractor, options, replaced } = snapshot;
+        let BackendSnapshot { read, backends, prefer_local_builder, builder, extractor, options, replaced } = snapshot;
         if read < self.backends_read {
             return false;
         }
@@ -1824,6 +1827,7 @@ impl CraftApp {
             self.state.backend = None;
         }
         self.backends = backends;
+        self.prefer_local_builder = prefer_local_builder;
         self.builder = builder;
         self.extractor = extractor;
         self.backend_options = options;
@@ -2561,9 +2565,12 @@ pub(crate) fn backends(hub: &AiHub) -> Done {
 pub(crate) fn read_backends(hub: &AiHub) -> BackendSnapshot {
     // Numbered before reading: a snapshot read after a save always outnumbers one read before it.
     static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let read = READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let config = hub.config();
     BackendSnapshot {
-        read: READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-        backends: hub.backends(),
+        read,
+        backends: config.backends.into_iter().map(|entry| entry.config).collect(),
+        prefer_local_builder: config.prefer_local_builder,
         builder: hub.chosen(craft_anything_ai::Role::Builder),
         extractor: hub.chosen(craft_anything_ai::Role::Extractor),
         options: hub.options(),
@@ -2985,6 +2992,7 @@ mod backend_snapshot_tests {
             Done::Backends(BackendSnapshot {
                 read,
                 backends: vec![backend],
+                prefer_local_builder: false,
                 builder: None,
                 extractor: None,
                 options: Default::default(),

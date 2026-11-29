@@ -74,3 +74,8 @@ Send the answer
 Read the conversation
 Reading the conversation
 Sending your answer…
+
+# Local builder preference (#2461)
+Automatic (prefers {name})
+Try enabled local servers in order when the build starts.
+The AI chosen for this project ({name}) is turned off or no longer set up. The builder will be chosen when you start.

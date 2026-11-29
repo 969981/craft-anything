@@ -577,6 +577,15 @@ remain unknown; pairing them is separate R2.7 work.
 This change uses the existing note delivery and queued-request recovery. Cross-process manifest
 coordination, persistent note identity and note completion are separate work.
 
+### Local builder preference
+
+Set `prefer_local_builder = true` under `[ai]` in `config.toml` to try enabled local model
+servers in the order you added them. With Automatic selected, Make names the first candidate.
+At build start a worker checks which server answers with a chat model. If none answers, the
+usual builder selection applies. A builder named in the request or saved and enabled for
+the project takes priority. The preference is off when the setting is absent (#2460 and
+#2461).
+
 ### Builder retry policy
 
 Builder failures carry a typed reason through `Conversation::last_failure`. Typed authentication,

@@ -133,6 +133,19 @@ impl CraftApp {
         craft_anything_ai::default_builder(&self.backends, self.builder.as_deref()).or_else(|| self.found_agents().next()).map(|b| b.name.clone())
     }
 
+    /// The first configured server is a preference, not a reachability check.
+    fn preferred_local_builder(&self) -> Option<&str> {
+        self.backends.iter().find(|b| self.prefer_local_builder && b.enabled && craft_anything_ai::runs_here(b)).map(|b| b.name.as_str())
+    }
+
+    /// Outer None means nothing can build; inner None keeps Automatic for the worker to resolve.
+    pub(crate) fn builder_for_run(&mut self, wanted: Option<&str>) -> Option<Option<String>> {
+        if self.preferred_local_builder().is_some() && wanted.is_none_or(|name| !self.builder_choices().iter().any(|b| b.name == name)) {
+            return Some(None);
+        }
+        self.builder_backend(wanted).map(Some)
+    }
+
     /// Something can build.
     pub fn can_build(&self) -> bool {
         self.default_builder().is_some()
@@ -404,14 +417,22 @@ pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
     let replaced = app.state.make.ai.clone().filter(|a| !a.is_empty() && !choices.iter().any(|c| &c.name == a));
     if let Some(saved) = &replaced {
         app.state.make.ai = None;
-        app.toast(replaced_builder_notice(saved, &default), false);
+        let notice = if app.preferred_local_builder().is_some() {
+            trf("The AI chosen for this project ({name}) is turned off or no longer set up. The builder will be chosen when you start.", &[("name", saved)])
+        } else {
+            replaced_builder_notice(saved, &default)
+        };
+        app.toast(notice, false);
     }
-    let automatic = trf("Automatic ({name})", &[("name", &default)]);
+    let (automatic, hint) = match app.preferred_local_builder() {
+        Some(name) => (trf("Automatic (prefers {name})", &[("name", name)]), tr("Try enabled local servers in order when the build starts.")),
+        None => (trf("Automatic ({name})", &[("name", &default)]), tr("Whatever Settings → AI builds with.")),
+    };
     let shown = app.state.make.ai.clone().unwrap_or_else(|| automatic.clone());
     ui.label(RichText::new(tr("Built by")).size(theme::BODY).color(t.text_dim));
     let mut pick = None;
     let r = widgets::dropdown("built-by").selected_text(shown).width(220.0).show_ui(ui, |ui| {
-        if widgets::menu_item(ui, app.state.make.ai.is_none(), automatic).on_hover_text(tr("Whatever Settings → AI builds with.")).clicked() {
+        if widgets::menu_item(ui, app.state.make.ai.is_none(), automatic).on_hover_text(&hint).clicked() {
             pick = Some(None);
         }
         for c in &choices {

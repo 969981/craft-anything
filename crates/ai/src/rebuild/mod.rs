@@ -338,7 +338,10 @@ impl RebuildRun {
     /// Reading the saved request again here could retire a newer request than the one starting.
     fn start_prepared(hub: &AiHub, mut ws: Workspace, opts: RunOptions) -> Result<RebuildRun, ToolError> {
         let cfg = hub.config();
-        let entry = builder_backend(&cfg, opts.backend.as_deref().or_else(|| project_builder(&cfg, &ws)))?;
+        let named = opts.backend.as_deref().or_else(|| project_builder(&cfg, &ws));
+        let entry = builder_backend(&cfg, named)?;
+        let prefer_local = named.is_none() && cfg.local_builder_candidates().next().is_some();
+        let replaced = prefer_local.then(|| missing_project_builder(&cfg, &ws)).flatten().map(str::to_string);
         // The person's choice of mode is a session setting. A run that waited its turn uses the mode
         // now, not the one when it was queued; a tool holds the session while it starts a run, so it
         // passes the mode instead, and the saved settings are the last fallback.
@@ -360,21 +363,7 @@ impl RebuildRun {
         // journal and asset spending to the other's project.
         let run_hub = hub.for_a_run(run_deep);
         let hub = &run_hub;
-        // An API backend builds with our own agent loop and the Build tools; its conversation is
-        // kept in the project and continued by follow-ups (a fresh build starts a new one).
-        let api = match entry.config.kind {
-            BackendKind::AgentCli => None,
-            _ => {
-                // A run carrying on keeps its transcript, so `ApiConversation::resumed` can tell
-                // the run which conversation it continues. Only a genuinely fresh build (no
-                // continuation and no study kept in this mode) starts a new one.
-                let continuing = opts.continuing || (opts.message.is_none() && kept_without_api.in_mode);
-                if !continuing && !ws.capture_dir().exists() {
-                    let _ = std::fs::remove_file(ws.transcript_path());
-                }
-                Some(hub.start_builder(&entry, opts.beginner, Some(ws.transcript_path()), run_deep, Some(notes::notes_dir(&ws.inbox_dir())))?)
-            }
-        };
+        let api = if prefer_local { None } else { prepare_api_builder(hub, &ws, &entry, &opts, kept_without_api, run_deep)? };
         // A chosen extractor (an API backend, e.g. Kimi K3) takes a game's files out after a fresh
         // study; the run only uses it in Deep mode on a game (see Worker::extract).
         let fresh = opts.message.is_none() || !capture_in_mode(&ws, run_deep);
@@ -437,6 +426,29 @@ impl RebuildRun {
                 let _here = self_check::BuildingHere::new(&ws.root);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     ctx.load_asset_keys(&key_store);
+                    let (entry, api) = if prefer_local {
+                        ctx.step(&mut ws, Step::Build, Status::Building, "Checking local model servers…")?;
+                        let mut chosen = entry;
+                        for candidate in cfg.local_builder_candidates() {
+                            ctx.stop.check()?;
+                            let answers = run_hub.local_builder_answers(candidate);
+                            ctx.stop.check()?;
+                            if answers {
+                                chosen = candidate.clone();
+                                break;
+                            }
+                        }
+                        let api = prepare_api_builder(&run_hub, &ws, &chosen, &opts, kept_without_api, run_deep)?;
+                        let name = &chosen.config.name;
+                        let notice = replaced
+                            .as_deref()
+                            .filter(|saved| *saved != name)
+                            .map_or_else(|| format!("Using {name} to build."), |saved| replaced_builder_notice(saved, name));
+                        ctx.step(&mut ws, Step::Build, Status::Building, &notice)?;
+                        (chosen, api)
+                    } else {
+                        (entry, api)
+                    };
                     ctx.run(&mut ws, entry, api, extractor, kept_without_api, &opts)
                 }));
                 let (ok, message, paused) = run_outcome(result, &mut ws);
@@ -1936,6 +1948,38 @@ pub fn project_builder<'a>(cfg: &crate::AiConfig, ws: &'a Workspace) -> Option<&
     ws.manifest.builder.as_deref().filter(|n| cfg.get(n).is_some_and(|b| b.config.enabled))
 }
 
+fn prepare_api_builder(
+    hub: &AiHub,
+    ws: &Workspace,
+    entry: &crate::BackendEntry,
+    opts: &RunOptions,
+    kept: KeptHistory,
+    deep: bool,
+) -> Result<Option<crate::agent::ApiConversation>, ToolError> {
+    if entry.config.kind == BackendKind::AgentCli {
+        return Ok(None);
+    }
+    // Only a fresh build without a capture starts a new conversation.
+    let continuing = opts.continuing || (opts.message.is_none() && kept.in_mode);
+    if !continuing && !ws.capture_dir().exists() {
+        let _ = std::fs::remove_file(ws.transcript_path());
+    }
+    hub.start_builder(entry, opts.beginner, Some(ws.transcript_path()), deep, Some(notes::notes_dir(&ws.inbox_dir()))).map(Some)
+}
+
+fn missing_project_builder<'a>(cfg: &crate::AiConfig, ws: &'a Workspace) -> Option<&'a str> {
+    let saved = ws.manifest.builder.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    project_builder(cfg, ws).is_none().then_some(saved)
+}
+
+/// A run that prefers local servers reports the replacement after its worker checks them.
+pub fn builder_replacement_for_start(cfg: &crate::AiConfig, ws: &Workspace, explicit: Option<&str>) -> Option<BuilderReplacement> {
+    if cfg.local_builder_candidates().next().is_some() {
+        return None;
+    }
+    builder_replacement(cfg, ws, explicit)
+}
+
 /// A project's saved builder that is no longer usable, and the AI that builds in its place.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BuilderReplacement {
@@ -1951,10 +1995,7 @@ pub fn builder_replacement(cfg: &crate::AiConfig, ws: &Workspace, explicit: Opti
     if explicit.is_some() {
         return None;
     }
-    let saved = ws.manifest.builder.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    if project_builder(cfg, ws).is_some() {
-        return None;
-    }
+    let saved = missing_project_builder(cfg, ws)?;
     let used = builder_backend(cfg, None).ok()?.config.name;
     (used != saved).then(|| BuilderReplacement { saved: saved.to_string(), used })
 }

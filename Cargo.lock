@@ -1564,6 +1564,7 @@ dependencies = [
  "objc2-core-graphics",
  "portable-pty",
  "process-wrap",
+ "reflink-copy",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6294,6 +6295,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "reflink-copy"
+version = "0.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20d23b61573e4e96a48e3196327eedc4d50e30ba1ea1eae3f08187b44542e642"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "rustix 1.1.5",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

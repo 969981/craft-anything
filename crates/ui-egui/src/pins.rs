@@ -289,7 +289,6 @@ fn megabytes(bytes: u64) -> String {
 /// Pin this build: a frozen copy (the default) or a light one, and a name.
 pub fn pin_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     let t = Tokens::get(ui.ctx());
-    ui.set_width(560.0);
     crate::i18n::heading(ui, &tr("Pin this build"), theme::SECTION);
     ui.add_space(theme::space::XS);
     crate::i18n::wrapped_label(

@@ -8,7 +8,7 @@ OpenCode model	מודל OpenCode
 Remote program	תוכנית מרוחקת
 Reload models	טעינת מודלים מחדש
 Apply	החלה
-No chat models are visible in {agent}. Check its setup, then reload.	לא מוצגים מודלי צ'אט ב־{agent}. בדקו את ההגדרות שלו וטענו מחדש.
+No chat models are visible in {agent}. Check its setup, then reload.	לא מוצגים מודלי צ'אט ב־{agent}. יש לבדוק את ההגדרות שלו ולטעון מחדש.
 The saved model is no longer visible. Choose another model or the {agent} default.	המודל השמור אינו גלוי עוד. יש לבחור מודל אחר או את ברירת המחדל של {agent}.
 OpenCode has no visible chat models. Connect a provider in OpenCode, then reload.	ל-OpenCode אין מודלי צ'אט גלויים. יש לחבר ספק ב-OpenCode ולטעון מחדש.
 The saved model is no longer visible. Choose another model or the OpenCode default.	המודל השמור אינו גלוי עוד. יש לבחור מודל אחר או את ברירת המחדל של OpenCode.
@@ -98,7 +98,7 @@ Add a brain	הוספת AI
 Add a fal.ai key	הוספת מפתח fal.ai
 Add a folder…	הוספת תיקייה…
 Add a plugin	הוספת תוסף
-Add an AI brain and I'll read this evidence for you, answer follow-up questions and point at the proof.	הוסיפו מודל AI כדי שאוכל לנתח עבורכם את הראיות, לענות על שאלות המשך ולהציג את הראיות התומכות.
+Add an AI brain and I'll read this evidence for you, answer follow-up questions and point at the proof.	יש להוסיף מודל AI כדי שאוכל לנתח את הראיות, לענות על שאלות המשך ולהציג את הראיות התומכות.
 Add an AI by its address	הוספת AI לפי כתובת
 Add another	הוספת נוסף
 Add it again, to choose another account's folder for it.	ניתן להוסיף אותו שוב, כדי לבחור עבורו תיקייה של חשבון אחר.
@@ -152,24 +152,24 @@ Apps and games: keep refining until they look this alike to your pictures. Off, 
 Architectures	ארכיטקטורות
 Archive	ארכיון
 Archives	ארכיונים
-Ask a question	שאלו שאלה
+Ask a question	שאילת שאלה
 Ask about a build	שאלה על תהליך בנייה
 Ask about the build	שאלה על תהליך הבנייה
-Ask about the build, e.g. "where are the latest files?" Nothing changes and no build starts.	שאלו על תהליך הבנייה, למשל "איפה הקבצים העדכניים ביותר?" הפעולה אינה משנה דבר ואינה מתחילה בנייה.
-Ask about this game	שאלו על המשחק הזה
-Ask anything, e.g. "What does this program do?"	שאלו כל שאלה, למשל "מה התוכנית הזו עושה?"
+Ask about the build, e.g. "where are the latest files?" Nothing changes and no build starts.	שאלה על תהליך הבנייה, למשל "איפה הקבצים העדכניים ביותר?" הפעולה אינה משנה דבר ואינה מתחילה בנייה.
+Ask about this game	שאלה על המשחק הזה
+Ask anything, e.g. "What does this program do?"	אפשר לשאול כל שאלה, למשל "מה התוכנית הזו עושה?"
 Ask before running anything	בקשת אישור לפני הפעלת כל פעולה
 Ask each time	בקשת אישור בכל פעם
 Ask first	בקשת אישור מראש
-Ask for a change	בקש שינוי
-Ask for a change, e.g. "bigger buttons" or "add a dark mode"	בקשו שינוי, למשל "לחצנים גדולים יותר" או "הוספת מצב כהה"
-Ask for a change, e.g. "make it faster" or "add a high-score table"	בקשו שינוי, למשל "האצה" או "הוספת טבלת שיאים"
+Ask for a change	בקשת שינוי
+Ask for a change, e.g. "bigger buttons" or "add a dark mode"	בקשת שינוי, למשל "לחצנים גדולים יותר" או "הוספת מצב כהה"
+Ask for a change, e.g. "make it faster" or "add a high-score table"	בקשת שינוי, למשל "האצה" או "הוספת טבלת שיאים"
 Ask for a change, e.g. "make the header blue" or "add a contact form"	בקשת שינוי, למשל "כותרת כחולה" או "הוספת טופס יצירת קשר"
-Ask in your own words. Every answer shows how sure we are, and the proof.	נסחו שאלה במילים שלכם. כל תשובה מציגה את רמת הוודאות ואת הראיות התומכות בה.
+Ask in your own words. Every answer shows how sure we are, and the proof.	ניתן לנסח שאלה במילים חופשיות. כל תשובה מציגה את רמת הוודאות ואת הראיות התומכות בה.
 Ask me	לשאול אותי
-Ask the agent about this	שאלו את הסוכן על כך
-Ask the agent about this target. It cites evidence for every claim.	שאלו את הסוכן על היעד הזה. הוא מצרף ראיות לכל טענה.
-Ask the agent…	שאלו את הסוכן…
+Ask the agent about this	שאלה לסוכן על כך
+Ask the agent about this target. It cites evidence for every claim.	ניתן לשאול את הסוכן על היעד הזה. הוא מצרף ראיות לכל טענה.
+Ask the agent…	שאלה לסוכן…
 Ask the person	לשאול את המשתמש
 Ask: "How does the % key work?"	שאלו: "איך פועל מקש ה-%?"
 Ask: "Is it safe to run?"	שאלו: "האם בטוח להפעיל את זה?"
@@ -774,7 +774,7 @@ Only its name changes; its folder stays where it is.	רק השם שלו משתנ
 Only take pictures out of games you made, or whose owner allows it. A game's art is usually protected by copyright and by the game's licence.	יש להוציא תמונות רק ממשחקים שנוצרו על ידך, או שהבעלים שלהם מתיר זאת. הגרפיקה של משחק מוגנת בדרך כלל בזכויות יוצרים וברישיון המשחק.
 Only the pin goes; the project and its app stay as they are.	רק ההצמדה מוסרת; הפרויקט והאפליקציה שלו נשארים כפי שהם.
 Open	פתיחה
-Open "Show me the proof" to see the exact code we found, and how sure we are.	פתחו את "הצגת הראיות" כדי לראות את הקוד המדויק שנמצא ואת רמת הוודאות של הממצאים.
+Open "Show me the proof" to see the exact code we found, and how sure we are.	יש לפתוח את "הצגת הראיות" כדי לראות את הקוד המדויק שנמצא ואת רמת הוודאות של הממצאים.
 Open Ghidra's release page	פתיחת דף הגרסאות של Ghidra
 Open Unity Hub	פתיחת Unity Hub
 Open a calculator app and find the code behind one button.	פתיחת אפליקציית מחשבון ומציאת הקוד שמאחורי כפתור אחד.
@@ -800,7 +800,7 @@ Open one of the files inside it to see its bytes.	פתיחת אחד הקבצים
 Open questions	שאלות פתוחות
 Open something	פתיחת פריט
 Open something first: drop a file or app here, or choose "Just look inside" on New project. Then I can look inside it.	כדי להתחיל, ניתן לגרור לכאן קובץ או יישום, או לבחור "רק להציץ פנימה" בעת יצירת פרויקט חדש. כך אוכל לבדוק את התוכן.
-Open something to start	כדי להתחיל, פתחו פריט
+Open something to start	יש לפתוח פריט כדי להתחיל
 Open the Epic Games Launcher	פתיחת Epic Games Launcher
 Open the app	פתיחת האפליקציה
 Open the app you're curious about.	פתיחת האפליקציה המבוקשת.
@@ -999,12 +999,12 @@ Search functions	חיפוש פונקציות
 Search strings	חיפוש מחרוזות
 Sections	מקטעים
 Security research on software I'm allowed to examine.	מחקר אבטחה בתוכנה שמותר לי לבדוק.
-See how a page is built: its layout, styles, scripts and the requests it makes.	ראה כיצד דף בנוי: הפריסה שלו, הסגנונות, הסקריפטים והבקשות שהוא שולח.
-See how a program works: what it does, what it talks to, what's inside.	ראה כיצד תוכנית פועלת: מה היא עושה, עם מה היא מתקשרת ומה יש בתוכה.
-See what a game packs and save its pictures as PNG files. Only for games you made, or whose owner lets you.	ראה מה ארוז במשחק ושמור את התמונות שלו כקובצי PNG. רק עבור משחקים שיצרת, או שבעליהם הרשה לך.
-See what a game packs, and save its pictures as PNG files.	ראה מה ארוז במשחק, ושמור את התמונות שלו כקובצי PNG.
-See what a stand-in was asked	ראה מה נשאל רכיב חלופי
-See which servers an app talks to, and what it says.	ראה עם אילו שרתים אפליקציה מדברת, ומה היא אומרת.
+See how a page is built: its layout, styles, scripts and the requests it makes.	יש לראות כיצד הדף בנוי: הפריסה שלו, הסגנונות, הסקריפטים והבקשות שהוא שולח.
+See how a program works: what it does, what it talks to, what's inside.	יש לראות כיצד התוכנית פועלת: מה היא עושה, עם מה היא מתקשרת ומה יש בתוכה.
+See what a game packs and save its pictures as PNG files. Only for games you made, or whose owner lets you.	יש לראות מה ארוז במשחק ולשמור את התמונות שלו כקובצי PNG. רק עבור משחקים שנוצרו על ידך, או שבעליהם מתיר זאת.
+See what a game packs, and save its pictures as PNG files.	יש לראות מה ארוז במשחק, ולשמור את התמונות שלו כקובצי PNG.
+See what a stand-in was asked	יש לראות מה נשאל הרכיב החלופי
+See which servers an app talks to, and what it says.	יש לראות עם אילו שרתים האפליקציה מדברת, ומה היא אומרת.
 Seen it	נצפה
 Seen it: read directly from the file, page or capture.	נצפה: נקרא ישירות מהקובץ, מהדף או מהלכידה.
 Selected	נבחר
@@ -1155,10 +1155,10 @@ Those aren't pictures we can use (PNG, JPEG, WebP or GIF, up to 20 MB).	אלו �
 Time spent	זמן שהושקע
 Tip: press Ctrl/⌘ K to run any tool.	טיפ: יש להקיש Ctrl/⌘ K כדי להריץ כל כלי.
 Tokens	טוקנים
-Tools may now run code from what you open without asking. Turn this back on unless you're sure.	הכלים יכולים כעת להריץ קוד מתוך התכנים שתפתחו ללא בקשת אישור. הפעילו מחדש את דרישת האישור אלא אם אתם בטוחים בהחלטתכם.
+Tools may now run code from what you open without asking. Turn this back on unless you're sure.	הכלים יכולים כעת להריץ קוד מתוך התכנים שייפתחו ללא בקשת אישור. יש להפעיל מחדש את דרישת האישור אלא אם ברור שהמקור בטוח.
 Tools that run code from a target or change a phone always ask first, unless you allowed them for a project.	כלים שמריצים קוד מיעד או משנים טלפון תמיד שואלים תחילה, אלא אם התרת אותם עבור פרויקט.
-Trace a UI action	עקוב אחר פעולת ממשק
-Trace a feature	עקוב אחר תכונה
+Trace a UI action	מעקב אחר פעולת ממשק
+Trace a feature	מעקב אחר תכונה
 Try again	ניסיון חוזר
 Try asking	ניסיון שאלה
 Try it out, then ask below for any changes.	ניתן לנסות זאת, ולאחר מכן לבקש למטה כל שינוי רצוי.

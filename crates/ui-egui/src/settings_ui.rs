@@ -1289,7 +1289,7 @@ fn server_form_body(app: &mut CraftApp, ui: &mut Ui) {
     };
     let form = &mut app.server_form;
     form_row(ui, label_w, "Service", |ui, w| {
-        let r = widgets::combo(ui, egui::ComboBox::from_id_salt("endpoint-service").width(w).selected_text(service.name), |ui| {
+        let r = widgets::combo(ui, egui::ComboBox::from_id_salt("endpoint-service"), w, service.name, |ui| {
             for (i, s) in services.iter().enumerate() {
                 if ui.selectable_label(i == service_at, s.name).clicked() && i != service_at {
                     // The name follows the service unless the person typed their own.

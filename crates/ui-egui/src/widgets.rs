@@ -119,21 +119,27 @@ pub fn dropdown(id_salt: impl egui::AsIdSalt) -> egui::ComboBox {
     }))
 }
 
-/// A drop-down drawn like the buttons beside it: [`control_height`] tall, its text in the control
-/// font, centred, with the chevron. Every combo box goes through here.
-pub fn combo<R>(ui: &mut Ui, combo: egui::ComboBox, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
+/// A drop-down with the shared control size, bounded by its caller's slot.
+pub fn combo<R>(
+    ui: &mut Ui,
+    combo: egui::ComboBox,
+    width: f32,
+    selected: impl Into<egui::WidgetText>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
     let h = control_height();
     let line = label_galley(ui, "Ag", CONTROL_TEXT, Color32::PLACEHOLDER).size().y;
     // egui's combo box measures from the top of its slot, and in a centred layout it then lands a
     // padding lower. So it gets a slot of exactly its height, centred in a row that is taller.
     let slot = ui.available_rect_before_wrap();
+    let width = width.min((slot.right().min(ui.clip_rect().right()) - slot.left()).max(0.0)).max(0.0);
     let layout = ui.layout();
     let top = if layout.is_horizontal() && layout.vertical_align() == egui::Align::Center && slot.height() > h {
         slot.top() + ((slot.height() - h) / 2.0).round()
     } else {
         slot.top()
     };
-    let rect = egui::Rect::from_min_max(egui::pos2(slot.left(), top), egui::pos2(slot.right(), top + h));
+    let rect = egui::Rect::from_min_size(egui::pos2(slot.left(), top), Vec2::new(width, h));
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Min)), |ui| {
         ui.style_mut().text_styles.insert(egui::TextStyle::Button, theme::medium(CONTROL_TEXT));
         // egui grows a short combo box downward only, so the padding does the centring.
@@ -141,7 +147,12 @@ pub fn combo<R>(ui: &mut Ui, combo: egui::ComboBox, add: impl FnOnce(&mut Ui) ->
         // A caption-sized override around it (a card's fine print) would shrink its text.
         ui.style_mut().override_text_style = None;
         ui.style_mut().override_font_id = None;
-        combo.icon(combo_icon).show_ui(ui, add)
+        // ComboBox::width is a minimum. Bound the painted label separately, retaining the whole
+        // text in the galley for accessibility and the native keyboard and menu interaction.
+        let spacing = ui.spacing();
+        let label_width = (width - 2.0 * spacing.button_padding.x - spacing.icon_width - spacing.icon_spacing).max(0.0);
+        let selected = selected.into().into_galley(ui, Some(egui::TextWrapMode::Truncate), label_width, egui::TextStyle::Button);
+        combo.width(width).selected_text(selected).icon(combo_icon).show_ui(ui, add)
     })
     .inner
 }

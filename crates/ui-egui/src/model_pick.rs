@@ -227,7 +227,7 @@ pub(crate) fn model_picker(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt
         choice.picked.clone()
     };
     let (mut pick, mut custom) = (None, false);
-    let r = widgets::combo(ui, egui::ComboBox::from_id_salt((&id_salt, "model")).width(combo_w).selected_text(shown).truncate(), |ui| {
+    let r = widgets::combo(ui, egui::ComboBox::from_id_salt((&id_salt, "model")), combo_w, shown, |ui| {
         if choice.start == Start::Automatic && ui.selectable_label(automatic, tr("Automatic")).clicked() {
             pick = Some(String::new());
         }

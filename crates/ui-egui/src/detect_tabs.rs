@@ -68,7 +68,25 @@ pub fn buttons(ui: &mut egui::Ui, chosen: &mut Option<DetectTab>, detected: &[De
     let labels = [format!("{} ({providers})", tr("Providers")), format!("{} ({harnesses})", tr("Harnesses")), tr("Custom endpoint")];
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let at = tabs.iter().position(|t| *t == showing).unwrap_or_default();
-    if let Some(i) = crate::widgets::segmented(ui, &labels, at, crate::theme::ControlSize::Medium) {
+    let size = crate::theme::ControlSize::Medium;
+    let slot = ui.available_rect_before_wrap();
+    let room = (slot.right().min(ui.clip_rect().right()) - slot.left()).max(0.0);
+    let picked = if crate::widgets::segmented_width(ui, &labels, size) <= room {
+        crate::widgets::segmented(ui, &labels, at, size)
+    } else {
+        // An indivisible switch would widen a narrow or zoomed page. Keep each choice in
+        // the caller's wrapping row, with its label, selected state and ordinary keyboard action.
+        let mut picked = None;
+        for (i, label) in labels.iter().enumerate() {
+            let text = egui::RichText::new(*label).font(crate::theme::medium(size.text()));
+            let button = egui::Button::selectable(i == at, text).min_size(egui::vec2(0.0, size.height()));
+            if ui.add(button).clicked() {
+                picked = Some(i);
+            }
+        }
+        picked
+    };
+    if let Some(i) = picked {
         *chosen = tabs.get(i).copied();
     }
     showing

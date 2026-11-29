@@ -2605,7 +2605,7 @@ mod model_options_tests {
         let enabled_adds = h.query_all_by_label("Add").filter(|n| !n.accesskit_node().is_disabled()).count();
         assert_eq!(enabled_adds, 3, "OpenAI, Requesty and Ollama each have one enabled environment/direct Add button");
         let disabled_adds = h.query_all_by_label("Add").filter(|n| n.accesskit_node().is_disabled()).count();
-        assert_eq!(disabled_adds, 2, "needs_key Gemini card and empty manual server form each show a disabled Add button");
+        assert_eq!(disabled_adds, 1, "only the Gemini card needs a key on the Providers tab");
         let key_adds: Vec<_> = h.query_all_by_label("Add with key").collect();
         assert_eq!(key_adds.len(), 2, "OpenAI and Requesty each have a distinct Add with key button");
         assert!(key_adds[0].accesskit_node().is_disabled(), "Add with key is disabled while empty");
@@ -2673,6 +2673,13 @@ mod model_options_tests {
         h.get_by_label("Harnesses (1)").click();
         h.run_steps(2);
         assert!(h.query_by_label("Claude Code key").is_none(), "harnesses must not show an API key field");
+
+        // The empty manual form still has a disabled Add, but belongs to its own tab.
+        h.get_by_label("Custom endpoint").scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label("Custom endpoint").click();
+        h.run_steps(3);
+        assert!(h.get_by_label("Add").accesskit_node().is_disabled(), "the empty Custom endpoint form cannot be added");
     }
 
     /// #1358: first-run Brain step uses the same rule as Settings → AI for pasting a custom key on

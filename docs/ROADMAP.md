@@ -3312,6 +3312,13 @@ Owner: open · Status: in progress
       part as an integer and turns it back into a REAL when it reads the column, so a REAL, FLOAT
       or DOUBLE column holding 1.0 shows 1.0 instead of 1.
       — claimed: Chr0mium24, branch bugfix/r3.12-sqlite-real-affinity
+- [x] Read a SQLite default that overflows a REAL as the infinity SQLite stores instead of NULL:
+      after `ALTER TABLE t ADD COLUMN b NUMERIC DEFAULT 1e400`, the rows written before the ALTER
+      now read `Inf` (`-1e400` reads `-Inf`, `DEFAULT '1e400'` and `DEFAULT -'1e400'` too, and a
+      TEXT column's `DEFAULT -'1e400'` reads '-Inf'), with no "unsupported DEFAULT" note. A
+      non-finite REAL is written as `Inf`/`-Inf`/`NaN` text in JSON, which has no infinity and
+      would otherwise show it as null.
+      — claimed: Chr0mium24, branch bugfix/r3.12-do-not-turn-non-finite-numeric-default-litera
 - [x] Tokenize tight SQLite `CREATE TABLE` identifiers, declared type spans, adjacent column constraints, signed or leading-dot `DEFAULT` clauses (`DEFAULT-5`, `DEFAULT.5`), and semicolon-terminated table options (`STRICT;`, `WITHOUT ROWID;`) without whitespace (#2108). — claimed: Plastic-time, branch bugfix/r3.12-sqlite-tight-type-and-clause-tokens
 - [x] Read `DEFAULT+X'41'` as the blob, and bare `DEFAULT` words with non-ASCII characters or a later `$` as their text, as SQLite does for rows written before the column was added, and skip a byte order mark where a token starts; the `--` after `e` fixture is DDL SQLite creates (#2108 follow-up). — claimed: Plastic-time, branch bugfix/r3.12-sqlite-default-followups
 - [x] A SQLite schema whose `sqlite_schema` b-tree couldn't be read whole (an unreadable child

@@ -140,6 +140,15 @@ impl Serialize for CellValue {
         match self {
             CellValue::Null => s.serialize_none(),
             CellValue::Int(v) => s.serialize_i64(*v),
+            // JSON has no infinity or NaN, so `serde_json` writes them as null, which reads as a
+            // SQL NULL; SQLite's own text form keeps the value visible instead.
+            CellValue::Real(v) if !v.is_finite() => s.serialize_str(if v.is_nan() {
+                "NaN"
+            } else if v.is_sign_negative() {
+                "-Inf"
+            } else {
+                "Inf"
+            }),
             CellValue::Real(v) => s.serialize_f64(*v),
             CellValue::Text { text, truncated } => {
                 if *truncated {
@@ -1543,10 +1552,10 @@ fn literal_value(tokens: &[&str], affinity: Affinity, allow_words: bool) -> Opti
                 text_value(real_text(real).as_bytes())
             }
         }),
-        Affinity::Numeric | Affinity::Real => numeric_value(&clean).and_then(finite),
+        Affinity::Numeric | Affinity::Real => numeric_value(&clean),
         Affinity::Blob => match clean.parse::<i64>() {
             Ok(n) if integer => Some(CellValue::Int(n)),
-            _ => clean.parse::<f64>().ok().map(CellValue::Real).and_then(finite),
+            _ => clean.parse::<f64>().ok().map(CellValue::Real),
         },
     }
 }
@@ -1576,7 +1585,7 @@ fn text_default(text: &str, affinity: Affinity) -> Option<CellValue> {
     if matches!(affinity, Affinity::Numeric | Affinity::Real)
         && let Some(number) = numeric_value(text)
     {
-        return finite(number);
+        return Some(number);
     }
     Some(text_value(text.as_bytes()))
 }
@@ -1594,15 +1603,18 @@ fn signed_quoted_default(text: &str, affinity: Affinity) -> Option<CellValue> {
     {
         return Some(integer_default(neg, affinity));
     }
-    let real = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    // Only SQL's own number spelling negates to a number: `-'inf'` and `-'nan'` are not numbers
+    // to SQLite, and the letters `inf` or `nan` would otherwise parse as a non-finite value.
+    number_kind(text)?;
+    let real = text.parse::<f64>().ok()?;
     let neg = -real;
     match affinity {
         Affinity::Text => Some(text_value(real_text(neg).as_bytes())),
         Affinity::Numeric | Affinity::Real => {
             let negated = if let Some(rest) = text.strip_prefix('-') { rest.to_string() } else { format!("-{}", text.strip_prefix('+').unwrap_or(text)) };
-            numeric_value(&negated).and_then(finite)
+            numeric_value(&negated)
         }
-        Affinity::Blob => finite(CellValue::Real(neg)),
+        Affinity::Blob => Some(CellValue::Real(neg)),
     }
 }
 
@@ -1713,12 +1725,6 @@ fn numeric_value(text: &str) -> Option<CellValue> {
     let real = number.parse::<f64>().ok()?;
     // SQLite keeps a whole REAL as an integer only strictly inside the 64-bit range.
     Some(if real.fract() == 0.0 && real > i64::MIN as f64 && real < i64::MAX as f64 { CellValue::Int(real as i64) } else { CellValue::Real(real) })
-}
-
-/// SQLite reads a number too large for a REAL as infinity, which isn't shown; such a default
-/// stays unsupported.
-fn finite(value: CellValue) -> Option<CellValue> {
-    (!matches!(value, CellValue::Real(real) if !real.is_finite())).then_some(value)
 }
 
 /// A SQLite hex integer is 64-bit two's complement, so `0xffffffffffffffff` is -1. An optional
@@ -2806,8 +2812,53 @@ mod tests {
         ] {
             short_record_case(declaration, vec![value], false);
         }
-        // SQLite reads a number too large for a REAL as infinity; that stays unsupported.
-        short_record_case("x INTEGER DEFAULT '1e400'", vec![CellValue::Null], true);
+        // A number too large for a REAL reads as an infinity, as SQLite reads it back.
+        short_record_case("x INTEGER DEFAULT '1e400'", vec![CellValue::Real(f64::INFINITY)], false);
+    }
+
+    /// SQLite keeps a default that overflows a REAL as an infinity instead of rejecting it, so an
+    /// old row filled from `DEFAULT 1e400` reads +Inf (and `-1e400` reads -Inf), the value a row
+    /// inserted after the ALTER holds.
+    #[test]
+    fn added_columns_c8_non_finite_defaults() {
+        for (declaration, value) in [
+            ("x NUMERIC DEFAULT 1e400", CellValue::Real(f64::INFINITY)),
+            ("x NUMERIC DEFAULT -1e400", CellValue::Real(f64::NEG_INFINITY)),
+            ("x INT DEFAULT '1e400'", CellValue::Real(f64::INFINITY)),
+            ("x DOUBLE DEFAULT 1.8e308", CellValue::Real(f64::INFINITY)),
+            ("x BLOB DEFAULT 9e999", CellValue::Real(f64::INFINITY)),
+            ("x DECIMAL(10,2) DEFAULT (-'1e400')", CellValue::Real(f64::NEG_INFINITY)),
+            ("x DEFAULT -'1e400'", CellValue::Real(f64::NEG_INFINITY)),
+            ("x TEXT DEFAULT -'1e400'", text("-Inf")),
+            ("x CHARACTER(5) DEFAULT +'1e400'", text("1e400")),
+        ] {
+            short_record_case(declaration, vec![value], false);
+        }
+        // SQLite reads `-'inf'` and `-'nan'` as 0, not as an infinity, so the letters never become
+        // a non-finite value here; they stay unknown until the coercion itself is read.
+        short_record_case("x NUMERIC DEFAULT -'inf'", vec![CellValue::Null], true);
+        short_record_case("x TEXT DEFAULT -'nan'", vec![CellValue::Null], true);
+    }
+
+    /// JSON has no infinity, so a non-finite REAL is written as SQLite's own text form instead of
+    /// `null`, which would read as a SQL NULL: values filled from a default and values stored in a
+    /// record of a REAL column then look the same.
+    #[test]
+    fn added_columns_c9_non_finite_reals_serialize_as_text() {
+        use craft_anything_testkit::sqlite::{Val, table_db};
+        let bytes = table_db(
+            "CREATE TABLE t(n INT, x NUMERIC DEFAULT 1e400, y REAL)",
+            &[
+                (1, vec![Val::Int(1)]),
+                (2, vec![Val::Int(2), Val::Real(f64::INFINITY), Val::Real(f64::NEG_INFINITY)]),
+                (3, vec![Val::Int(3), Val::Real(f64::NAN)]),
+            ],
+        );
+        let page = SqliteDb::parse(&bytes).expect("fixture").read_rows(2, 0, 10);
+        assert_eq!(page.rows[0].values[1], page.rows[1].values[1], "a filled infinity equals the stored one");
+        assert_eq!(serde_json::to_value(&page.rows[0].values).unwrap(), serde_json::json!([1, "Inf", null]));
+        assert_eq!(serde_json::to_value(&page.rows[1].values).unwrap(), serde_json::json!([2, "Inf", "-Inf"]));
+        assert_eq!(serde_json::to_value(&page.rows[2].values).unwrap(), serde_json::json!([3, "NaN", null]));
     }
 
     /// Bare and double-quoted words, signed strings and digit separators take the column's

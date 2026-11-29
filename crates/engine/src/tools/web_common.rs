@@ -1179,7 +1179,8 @@ pub fn foreground_share(img: &Image) -> f64 {
 }
 
 /// Whether `after` is effectively blank compared with a non-blank `before` image, given each
-/// image's [`foreground_share`].
+/// image's [`foreground_share`]. Measure both shares over the same shared area so extra height
+/// on either image cannot dilute its foreground share.
 pub fn after_is_blank(before_foreground: f64, after_foreground: f64) -> bool {
     before_foreground >= ORIGINAL_FOREGROUND_MIN && after_foreground < BLANK_FOREGROUND_MAX && after_foreground < before_foreground * BLANK_RELATIVE_MAX
 }
@@ -1870,6 +1871,27 @@ mod tests {
         let mut split = solid(400, 200, [20, 24, 30]);
         fill(&mut split, 0, 0, 400, 100, [245, 245, 245]);
         assert!(foreground_share(&split) > 0.40);
+
+        // Faithful taller build with extra blank padding below a sparse original (640x800 with an
+        // 80x80 logo -> 25/2000 = 1.25% vs 640x5600 padded -> 25/14000 ≈ 0.18% uncropped):
+        // measuring over the shared area keeps the logo's share undiluted, while a blank tall
+        // build still counts as blank.
+        let mut sparse_logo = solid(640, 800, [255, 255, 255]);
+        fill(&mut sparse_logo, 288, 48, 80, 80, [0, 0, 0]);
+        let mut tall_padded = solid(640, 5600, [255, 255, 255]);
+        fill(&mut tall_padded, 288, 48, 80, 80, [0, 0, 0]);
+        let tall_blank = solid(640, 5600, [255, 255, 255]);
+        let shared_orig = crop(&sparse_logo, 640, 800);
+        let shared_padded = crop(&tall_padded, 640, 800);
+        let shared_blank = crop(&tall_blank, 640, 800);
+        assert!(
+            !after_is_blank(foreground_share(&shared_orig), foreground_share(&shared_padded)),
+            "extra blank height below a faithful build must not dilute foreground into blank"
+        );
+        assert!(
+            after_is_blank(foreground_share(&shared_orig), foreground_share(&shared_blank)),
+            "a genuinely blank tall build still fails against a sparse original"
+        );
     }
 }
 

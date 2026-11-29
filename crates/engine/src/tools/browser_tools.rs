@@ -1668,10 +1668,10 @@ pub struct CompareScreenshotsParams {
     pub tolerance: u8,
     /// Compare the area both images share (top-left) when their sizes differ, and add a coarse
     /// `layout_similarity` (0..1, share of 16 px tiles with matching mean colour), a
-    /// `perceptual_similarity` (0..1, mean SSIM of brightness: edges, text, texture), each full
-    /// image's `foreground` tile share (`{before, after}`, 0..1) and `after_blank` (true when
-    /// `before` has foreground content and `after` has next to none). Use it to compare a rebuild
-    /// with the original page, whose heights rarely match exactly.
+    /// `perceptual_similarity` (0..1, mean SSIM of brightness: edges, text, texture), each
+    /// image's `foreground` tile share over that shared area (`{before, after}`, 0..1) and
+    /// `after_blank` (true when `before` has foreground content and `after` has next to none).
+    /// Use it to compare a rebuild with the original page, whose heights rarely match exactly.
     #[serde(default)]
     pub common_area: bool,
     /// With common_area: a noise-<width>.png mask from web_site_capture ({path} or {base64});
@@ -1688,16 +1688,16 @@ fn web_pixels_compare(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, To
     let mut img_a = web_common::decode_png(&a)?;
     let mut img_b = web_common::decode_png(&b)?;
     let sizes = json!({"before": {"width": img_a.width, "height": img_a.height}, "after": {"width": img_b.width, "height": img_b.height}});
-    let foreground = p.common_area.then(|| {
-        let before = web_common::foreground_share(&img_a);
-        let after = web_common::foreground_share(&img_b);
-        (before, after, web_common::after_is_blank(before, after))
-    });
     if p.common_area {
         let (w, h) = (img_a.width.min(img_b.width), img_a.height.min(img_b.height));
         img_a = web_common::crop(&img_a, w, h);
         img_b = web_common::crop(&img_b, w, h);
     }
+    let foreground = p.common_area.then(|| {
+        let before = web_common::foreground_share(&img_a);
+        let after = web_common::foreground_share(&img_b);
+        (before, after, web_common::after_is_blank(before, after))
+    });
     let mut diff = web_common::pixel_diff(&img_a, &img_b, p.tolerance);
     if p.common_area
         && let Some(o) = diff.as_object_mut()

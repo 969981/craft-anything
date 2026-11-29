@@ -775,6 +775,33 @@ fn web_pixels_compare_reports_blankness_without_rescaling_likeness() {
     // Blank original against blank build is not reported as blank.
     let res_both_blank = cmp(&blank_white, &blank_white);
     assert_eq!(res_both_blank["result"]["after_blank"], false);
+
+    // Faithful but much taller build: 640x800 original with a tile-aligned 80x80 black logo
+    // (25/2000 = 1.25% foreground) against a 640x5600 build keeping that logo plus white padding
+    // below (which would dilute to 0.18% uncropped). Measuring on the shared area prevents height
+    // alone from tripping after_blank, while a genuinely blank 640x5600 build still reports blank.
+    let mut sparse_logo = solid(640, 800, [255, 255, 255]);
+    fill(&mut sparse_logo, 288, 48, 80, 80, [0, 0, 0]);
+    let mut tall_padded = solid(640, 5600, [255, 255, 255]);
+    fill(&mut tall_padded, 288, 48, 80, 80, [0, 0, 0]);
+    let tall_blank = solid(640, 5600, [255, 255, 255]);
+
+    let res_tall_padded = cmp(&sparse_logo, &tall_padded);
+    assert_eq!(res_tall_padded["result"]["after_blank"], false, "extra padding must not mark a faithful build blank: {}", res_tall_padded["result"]);
+    assert!(
+        (res_tall_padded["result"]["foreground"]["before"].as_f64().unwrap() - res_tall_padded["result"]["foreground"]["after"].as_f64().unwrap()).abs() < 1e-9,
+        "shared-area foreground shares should match: {}",
+        res_tall_padded["result"]
+    );
+    assert!(
+        res_tall_padded["result"]["layout_similarity"].as_f64().unwrap() > 0.99 && res_tall_padded["result"]["perceptual_similarity"].as_f64().unwrap() > 0.99,
+        "{}",
+        res_tall_padded["result"]
+    );
+
+    let res_tall_blank = cmp(&sparse_logo, &tall_blank);
+    assert_eq!(res_tall_blank["result"]["after_blank"], true, "genuinely blank tall build must still be flagged: {}", res_tall_blank["result"]);
+    assert_eq!(res_tall_blank["result"]["foreground"]["after"].as_f64().unwrap(), 0.0);
 }
 
 #[test]

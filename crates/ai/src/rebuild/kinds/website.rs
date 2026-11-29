@@ -703,8 +703,8 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// One screenshot pair compared by `web_pixels_compare`: the likeness score in percent (the mean
-/// of layout and detail, unchanged), the two heights in px, each full picture's foreground tile
-/// share (`0..=1`), and whether the build is blank against a non-blank original.
+/// of layout and detail, unchanged), the two heights in px, each picture's foreground tile share
+/// over their shared area (`0..=1`), and whether the build is blank against a non-blank original.
 #[derive(Debug, Clone, PartialEq)]
 struct PictureLikeness {
     score: f64,
@@ -1212,6 +1212,28 @@ mod tests {
         assert!(!both_blank.blank);
         let both_blank_res = check_one(&[(1440, both_blank)]);
         assert!(both_blank_res.passed && both_blank_res.claims.is_empty(), "{both_blank_res:?}");
+
+        // Faithful but much taller build: 640x800 original with an 80x80 logo (1.25% foreground)
+        // against a 640x5600 build keeping the logo with extra padding below must not fail as
+        // blank, while a genuinely blank 640x5600 build still fails with the blank-page claim.
+        let mut sparse_logo = solid(640, 800, [255, 255, 255]);
+        fill(&mut sparse_logo, 288, 48, 80, 80, [0, 0, 0]);
+        let mut tall_padded = solid(640, 5600, [255, 255, 255]);
+        fill(&mut tall_padded, 288, 48, 80, 80, [0, 0, 0]);
+        let sparse_logo_orig = write_png("sparse-logo-orig.png", &sparse_logo);
+        let tall_padded_path = write_png("tall-padded.png", &tall_padded);
+        let tall_blank_path = write_png("tall-blank.png", &solid(640, 5600, [255, 255, 255]));
+
+        let tall_padded_cmp = picture_likeness(&cx, &sparse_logo_orig, &tall_padded_path).unwrap().unwrap();
+        assert!(!tall_padded_cmp.blank && tall_padded_cmp.score > 99.0, "tall padded faithful build must not be blank: {tall_padded_cmp:?}");
+        let tall_padded_res = check_one(&[(1440, tall_padded_cmp)]);
+        assert!(tall_padded_res.passed && tall_padded_res.good(90.0) && tall_padded_res.similarity.is_some(), "{tall_padded_res:?}");
+        assert!(tall_padded_res.claims.iter().any(|c| c.title == "The start page isn't blank" && c.passed));
+
+        let tall_blank_cmp = picture_likeness(&cx, &sparse_logo_orig, &tall_blank_path).unwrap().unwrap();
+        assert!(tall_blank_cmp.blank, "genuinely blank tall build must still fail: {tall_blank_cmp:?}");
+        let tall_blank_res = check_one(&[(1440, tall_blank_cmp)]);
+        assert!(!tall_blank_res.passed && tall_blank_res.similarity.is_none(), "{tall_blank_res:?}");
 
         // Legacy compare result without foreground/after_blank still computes (layout + detail) * 50.
         let legacy = json!({"layout_similarity": 0.8, "perceptual_similarity": 0.6, "sizes": {"before": {"height": 1000}, "after": {"height": 1000}}});

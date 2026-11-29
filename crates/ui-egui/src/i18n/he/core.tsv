@@ -405,8 +405,8 @@ Everything so far is kept. Continue picks up where it stopped.	כל מה שבו�
 Evidence	ראיות
 Evidence ledger	יומן ראיות
 Evidence so far	הראיות עד כה
-Explain a function	הסבר פונקציה
-Explain like I'm new	הסבר כאילו אני מתחיל
+Explain a function	הסבר על פונקציה
+Explain like I'm new	הסבר כמו למתחילים
 Export a report	ייצוא דוח
 Export a report (Markdown)	ייצוא דוח (Markdown)
 Export captured scripts	ייצוא סקריפטים שנלכדו
@@ -415,7 +415,7 @@ Export report	ייצוא דוח
 Extended	מורחב
 Extract an archive	חילוץ ארכיון
 Extract firmware	חילוץ קושחה
-Extract with this	חלץ באמצעות זה
+Extract with this	חילוץ באמצעות זה
 Extracts	תוצרי חילוץ
 File formats	פורמטים של קבצים
 Files packed inside a file	קבצים ארוזים בתוך קובץ
@@ -429,14 +429,14 @@ Find a call path	איתור נתיב קריאות
 Find a game's files	איתור קובצי משחק
 Find an app	איתור אפליקציה
 Find in-page MCP tools	איתור כלי MCP בדף
-Find it automatically	אתר אוטומטית
+Find it automatically	איתור אוטומטי
 Find out how any software works, then craft your own.	לגלות איך כל תוכנה עובדת, ואז ליצור אחת חדשה.
 Find the original source line	איתור שורת המקור המקורית
 Firmware regions	אזורי קושחה
 Fold the sidebar	קיפול סרגל הצד
-Folders of projects, and projects started in a folder you picked. Removing one only takes it off the list.	תיקיות של פרויקטים, ופרויקטים שהתחלת בתיקייה שבחרת. הסרת פריט רק מורידה אותו מהרשימה.
-Follow the installer that opened. Come back here when it's done.	פעל לפי הוראות תוכנית ההתקנה שנפתחה. חזור לכאן כשהיא תסתיים.
-Follow the steps on rustup.rs, then come back here.	פעל לפי השלבים באתר rustup.rs, ואז חזור לכאן.
+Folders of projects, and projects started in a folder you picked. Removing one only takes it off the list.	תיקיות של פרויקטים, ופרויקטים שנפתחו בתיקייה שנבחרה. הסרת פריט רק מורידה אותו מהרשימה.
+Follow the installer that opened. Come back here when it's done.	יש לפעול לפי הוראות תוכנית ההתקנה שנפתחה. יש לחזור לכאן כשהיא תסתיים.
+Follow the steps on rustup.rs, then come back here.	יש לפעול לפי השלבים באתר rustup.rs, ואז יש לחזור לכאן.
 For everything you make, like the switch in the title bar.	לכל מה שנוצר, כמו המתג שבשורת הכותרת.
 For example: a website for my bakery	לדוגמה: אתר אינטרנט למאפייה שלי
 For example: recreate this website	לדוגמה: בנייה מחדש של האתר הזה
@@ -910,8 +910,8 @@ Ready	מוכן
 Ready: {what} is on this computer.	מוכן: {what} נמצא במחשב זה.
 Reasoning	חשיבה
 Rebuild status	מצב בנייה מחדש
-Record a finding	תעד ממצא
-Record a hypothesis	תעד השערה
+Record a finding	תיעוד ממצא
+Record a hypothesis	תיעוד השערה
 Record an open question	תיעוד שאלה פתוחה
 Recover readable sources	שחזור קובצי מקור קריאים
 Recreate it with darker colours	בנייה מחדש בצבעים כהים יותר
@@ -987,10 +987,10 @@ Saved in	נשמר במיקום
 Saves space: copies the program and code, and shares dependencies and media with the project. A shared file rewritten in place changes here too.	חוסך מקום: מעתיק את התוכנית ואת הקוד, ומשתף תלויות ומדיה עם הפרויקט. קובץ משותף שנכתב מחדש במקומו משתנה גם כאן.
 Say what you want	תיאור המבוקש
 Say what you want first.	יש לציין קודם מה מבוקש.
-This applies once you choose something to recreate above.	הגדרה זו חלה מרגע שתבחר למעלה משהו לבנייה מחדש.
+This applies once you choose something to recreate above.	הגדרה זו חלה מרגע שבוחרים למעלה משהו לבנייה מחדש.
 Say what you want to make, or drop an app or file on the window to look inside it. Everything runs in Clean room mode unless you switch on Deep.	ניתן לתאר מה רוצים ליצור, או לגרור אפליקציה או קובץ אל החלון כדי להציץ פנימה. הכול רץ במצב חדר נקי, אלא אם מופעל מצב מעמיק.
 Screenshot	צילום מסך
-Screenshot a page	צלם מסך של דף
+Screenshot a page	צילום מסך של דף
 Screenshots of how it should look. The builder opens each one and matches it.	צילומי מסך של איך שזה אמור להיראות. הבונה פותח כל אחד מהם ומתאים את התוצאה אליו.
 Search for bytes	חיפוש בתים
 Search functions	חיפוש פונקציות
@@ -1023,7 +1023,7 @@ Settings	הגדרות
 Show a build's activity	הצגת פעילות של בנייה
 Show a project	הצגת פרויקט
 Show folder	הצגת תיקייה
-Show me everything	הראה לי הכול
+Show me everything	הצגת הכול
 Show me the proof	הצגת הראיות
 Show model options	הצגת אפשרויות מודל
 Show pinned builds	הצגת בניות מוצמדות
@@ -1075,11 +1075,11 @@ Strings	מחרוזות
 Studio	סטודיו
 Studio (dark)	סטודיו (כהה)
 Studio Light	סטודיו בהיר
-Study	חקור
-Study apps by running them	חקור אפליקציות באמצעות הרצתן
+Study	חקירה
+Study apps by running them	חקירת אפליקציות באמצעות הרצתן
 Studying	חוקר
 Studying software to understand it.	חוקר תוכנה כדי להבין אותה.
-Summarise what changed	סכם מה השתנה
+Summarise what changed	סיכום מה השתנה
 Swift types	טיפוסי Swift
 Switch Beginner / Experienced	החלפה בין מתחיל למנוסה
 Switch Clean room / Deep	החלפה בין חדר נקי למעמיק
@@ -1087,12 +1087,12 @@ Switch light / dark theme	החלפה בין ערכת נושא בהירה לכה�
 Switch target	החלפת יעד
 System	מערכת
 System services	שירותי מערכת
-Take a texture out of an Unreal game	חלץ טקסטורה ממשחק Unreal
-Take an asset out of a Unity game	חלץ נכס ממשחק Unity
-Take back a note	משוך הערה חזרה
+Take a texture out of an Unreal game	חילוץ טקסטורה ממשחק Unreal
+Take an asset out of a Unity game	חילוץ נכס ממשחק Unity
+Take back a note	משיכת הערה חזרה
 Take back: puts it in the box again	משיכה חזרה: מחזירה אותה שוב לתיבה
-Take files out of an Unreal pak	חלץ קבצים מקובץ pak של Unreal
-Take out packed files	חלץ קבצים ארוזים
+Take files out of an Unreal pak	חילוץ קבצים מקובץ pak של Unreal
+Take out packed files	חילוץ קבצים ארוזים
 Target	יעד
 Targets	יעדים
 That folder already has {names}, where Craft Anything keeps its own files. Pick another folder, or move those out first.	בתיקייה זו כבר קיימים {names}, שבהם Craft Anything שומר את הקבצים שלו. יש לבחור תיקייה אחרת, או להעביר אותם החוצה קודם.
@@ -1114,7 +1114,7 @@ The coding agent's estimate at API prices, not your bill. A subscription isn't c
 The download keeps going in the background.	ההורדה ממשיכה לרוץ ברקע.
 The first instruction a program runs when it starts.	ההוראה הראשונה שתוכנית מריצה כשהיא מתחילה.
 The full toolset, evidence and logs.	מערך הכלים המלא, הראיות והיומנים.
-The installer is open. Follow its steps, then come back here.	תוכנית ההתקנה פתוחה. בצע את השלבים שלה, ולאחר מכן חזור לכאן.
+The installer is open. Follow its steps, then come back here.	תוכנית ההתקנה פתוחה. יש לבצע את השלבים שלה, ולאחר מכן יש לחזור לכאן.
 The lowest-level human-readable form of machine code: one small instruction per line.	הצורה הבסיסית ביותר של קוד מכונה שקריאה לבני אדם: הוראה קטנה אחת בכל שורה.
 The names were removed from the program before it was shipped, so we have to work them out.	השמות הוסרו מהתוכנית לפני הפצתה, ולכן עלינו לפענח אותם.
 The packed contents of an Electron app (a website inside a desktop app)	התוכן הארוז של אפליקציית Electron (אתר אינטרנט בתוך אפליקציית שולחן עבודה)
@@ -1272,7 +1272,7 @@ Window / focus info	מידע על חלון / מיקוד
 Windows resources	משאבי Windows
 Wireshark tools check	בדיקת כלי Wireshark
 Without it, Deep mode uses Craft Anything's own decompiler, which is rougher.	בלעדיו, מצב עמוק משתמש בדקומפילר של Craft Anything עצמו, שהוא גס יותר.
-Work out a copy's size	חשב גודל עותק
+Work out a copy's size	חישוב גודל עותק
 Work out what an installed app is built on	גילוי על מה בנויה אפליקציה מותקנת
 Workbench	סביבת עבודה
 Worked it out	הוסק

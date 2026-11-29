@@ -49,12 +49,18 @@ fn report_launch_profile_error(error: &str) {
 /// Select the immutable launch profile before logging, updates, or saved state, and answer
 /// version queries before any of that: `None` means the query has been answered.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    // Standalone version probes also run in environments without a profile directory.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && argv.len() == 1 && argv.first().is_some_and(|arg| arg == "--version" || arg == "-V") {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "{}", nightly_version_line());
+        return None;
+    }
     let spec = build_flavor::profile_spec();
-    let launch = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, std::env::args_os().skip(1), &craft_nightly::StartupOptions::new())
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error.to_string());
-            std::process::exit(2)
-        });
+    let launch = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, argv, &craft_nightly::StartupOptions::new()).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
     if launch.is_version_query() {
         use std::io::Write as _;
         let line = if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 {

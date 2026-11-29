@@ -803,9 +803,8 @@ mod tests {
         // Keyless pictures must follow the same opt-in. An unset address keeps this test
         // offline even if a regression lets the call reach provider settings validation.
         let comfy = comfy_engine(&w, "", "test-checkpoint");
-        let err = comfy
-            .call("assets_image_generate", json!({"prompt": "a crate", "save_as": "crate.png"}), crate::CallOptions::new(crate::Caller::Mcp))
-            .unwrap_err();
+        let err =
+            comfy.call("assets_image_generate", json!({"prompt": "a crate", "save_as": "crate.png"}), crate::CallOptions::new(crate::Caller::Mcp)).unwrap_err();
         assert_eq!(err.code, ErrorCode::NoPermission, "a keyless provider does not grant project permission");
         assert!(w.assets().is_empty() && Inbox::new(w.inbox_dir()).pending().is_empty(), "nothing asked or spent");
     }

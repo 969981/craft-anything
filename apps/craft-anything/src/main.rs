@@ -614,4 +614,15 @@ mod graphics_tests {
         assert_eq!(next_start_note(Some(Renderer::Dx12), true), "");
         assert_eq!(next_start_note(None, false), "", "a renderer from the environment is never changed");
     }
+
+    #[test]
+    fn nightly_version_line_and_refusal_dialog_follow_channel_and_platform() {
+        assert_eq!(built_version(), env!("CRAFT_ANYTHING_BUILT_VERSION"));
+        assert!(nightly_version_line().starts_with("CraftAnything "));
+        assert!(nightly_version_line().ends_with(" (nightly-v1)"));
+        assert!(refusal_dialog(build_flavor::BuildFlavor::NightlyV1, true, false));
+        assert!(!refusal_dialog(build_flavor::BuildFlavor::NightlyV1, true, true));
+        assert!(!refusal_dialog(build_flavor::BuildFlavor::NightlyV1, false, false));
+        assert!(!refusal_dialog(build_flavor::BuildFlavor::Stable, true, false));
+    }
 }

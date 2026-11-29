@@ -223,5 +223,23 @@ mod tests {
         let launch = prepare(parse(nightly()).unwrap(), |_| Ok(checked.clone())).unwrap();
         assert_eq!(launch.profile.root(), Some(checked.as_path()));
         assert!(launch.profile.is_nightly());
+        assert_eq!(Profile::Stable.root(), None);
+        assert!(!current().is_nightly());
+    }
+
+    #[test]
+    fn reversed_flag_order_and_missing_values_are_handled_strictly() {
+        let reversed = args(&["--profile-root", absolute(), "--launch-profile", VERSION, "--", "target.bin"]);
+        let launch = parse(reversed).unwrap();
+        assert_eq!(launch.profile, Profile::NightlyV1(PathBuf::from(absolute())));
+        assert_eq!(launch.args, args(&["--", "target.bin"]));
+        for bad in [
+            args(&["--launch-profile"]),
+            args(&["--profile-root"]),
+            args(&["--profile-root", absolute(), "--"]),
+            args(&["--launch-profile", VERSION, "--profile-root", "/a/../b", "--"]),
+        ] {
+            assert!(parse(bad).is_err());
+        }
     }
 }

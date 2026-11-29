@@ -387,4 +387,46 @@ mod tests {
         fixture.env.insert("FLATPAK_ID", OsString::from("ai.storyteller.craft-anything"));
         assert!(fixture.check(Platform::Linux, &private).is_err());
     }
+
+    #[test]
+    fn config_dir_override_and_mac_bundle_boundaries_are_enforced() {
+        let mut fixture = Fixture::new();
+        let private = fixture.root.join("profile-cfg");
+        fixture.env.insert("CRAFT_ANYTHING_CONFIG_DIR", private.join("sub").into_os_string());
+        assert!(fixture.check(Platform::Linux, &private).is_ok());
+        fixture.env.insert("CRAFT_ANYTHING_CONFIG_DIR", fixture.root.join("other").into_os_string());
+        assert!(fixture.check(Platform::Linux, &private).is_err());
+        fixture.env.remove("CRAFT_ANYTHING_CONFIG_DIR");
+
+        assert!(fixture.check(Platform::Linux, Path::new("relative/profile")).is_err());
+        assert!(fixture.check(Platform::Linux, &fixture.root.join("a/../b")).is_err());
+
+        let app_exe = fixture.root.join("CraftAnything Nightly.app/Contents/MacOS/CraftAnything");
+        std::fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
+        fixture.exe = app_exe;
+        assert!(fixture.check(Platform::Mac, &fixture.root.join("CraftAnything Nightly.app/Contents/Resources/profile")).is_err());
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        assert!(Platform::current().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_and_hardlinks_inside_profile_are_refused() {
+        let fixture = Fixture::new();
+        let private = fixture.root.join("unix-links");
+        assert_eq!(fixture.check(Platform::Linux, &private).unwrap(), private);
+        let outside = fixture.root.join("outside-file");
+        std::fs::write(&outside, b"stable").unwrap();
+
+        let sym = private.join("escape");
+        std::os::unix::fs::symlink(&outside, &sym).unwrap();
+        assert!(fixture.check(Platform::Linux, &private).is_err());
+        std::fs::remove_file(&sym).unwrap();
+
+        let hard = private.join("shared.ron");
+        std::fs::hard_link(&outside, &hard).unwrap();
+        assert!(fixture.check(Platform::Linux, &private).is_err());
+        std::fs::remove_file(&hard).unwrap();
+        assert!(fixture.check(Platform::Linux, &private).is_ok());
+    }
 }

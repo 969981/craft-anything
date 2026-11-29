@@ -242,10 +242,7 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
         let height = ICON_SIZE.max(text_height + ui.spacing().item_spacing.y).max(theme::ControlSize::Medium.height());
         let (header, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
         let mut row = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("first-run-provider-header", &name))
-                .max_rect(header)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            egui::UiBuilder::new().id_salt(("first-run-provider-header", &name)).max_rect(header).layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         row.set_clip_rect(ui.clip_rect().intersect(header));
         // Allocate the translated action first. A long detection reason must never take
@@ -261,9 +258,8 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
         }
 
         let left = row.available_rect_before_wrap();
-        let mut lead = row.new_child(
-            egui::UiBuilder::new().id_salt("provider-heading").max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
+        let mut lead =
+            row.new_child(egui::UiBuilder::new().id_salt("provider-heading").max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)));
         lead.set_clip_rect(row.clip_rect().intersect(left));
         let (icon, _) = lead.allocate_exact_size(Vec2::splat(ICON_SIZE), egui::Sense::hover());
         lead.painter().rect_filled(icon, t.radius, t.raised);
@@ -464,14 +460,7 @@ mod tests {
     #[test]
     fn provider_key_cards_keep_a_compact_header_and_the_fixed_footer() {
         let provider = |name: &str, kind, needs_key| Detected {
-            suggestion: BackendConfig {
-                name: name.to_owned(),
-                kind,
-                model: "fixture-model".to_owned(),
-                base_url: None,
-                ssh_host: None,
-                enabled: true,
-            },
+            suggestion: BackendConfig { name: name.to_owned(), kind, model: "fixture-model".to_owned(), base_url: None, ssh_host: None, enabled: true },
             reason: synthetic_reason(),
             needs_key,
         };

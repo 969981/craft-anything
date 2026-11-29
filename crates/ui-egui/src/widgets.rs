@@ -32,6 +32,11 @@ pub fn text_field_frame_compact(t: &Tokens) -> Frame {
     text_field_frame(t).inner_margin(theme::pad::FIELD_COMPACT)
 }
 
+/// Compact `−` / `+` step button shared by the title-bar and Settings UI scale controls.
+pub fn scale_step_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    ui.add_enabled(enabled, egui::Button::new(label).min_size(theme::SCALE_STEP_BUTTON))
+}
+
 /// A switch with a label, in place of a checkbox. Flips `on` when clicked.
 pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let t = Tokens::get(ui.ctx());

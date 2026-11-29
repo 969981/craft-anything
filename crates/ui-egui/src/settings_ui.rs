@@ -315,7 +315,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let can_dec = current > *crate::ZOOM_RANGE.start() + 0.01;
             let can_inc = current < *crate::ZOOM_RANGE.end() - 0.01;
-            if ui.add_enabled(can_dec, egui::Button::new("−").min_size(Vec2::new(28.0, 26.0))).clicked() {
+            if widgets::scale_step_button(ui, can_dec, "−").clicked() {
                 app.set_ui_scale(ui.ctx(), current - 0.1);
             }
             widgets::dropdown("ui-scale").selected_text(format!("{pct}%")).show_ui(ui, |ui| {
@@ -327,7 +327,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
                     }
                 }
             });
-            if ui.add_enabled(can_inc, egui::Button::new("+").min_size(Vec2::new(28.0, 26.0))).clicked() {
+            if widgets::scale_step_button(ui, can_inc, "+").clicked() {
                 app.set_ui_scale(ui.ctx(), current + 0.1);
             }
             if (current - 1.0).abs() >= 0.01 && widgets::secondary(ui, None, "Reset").clicked() {
@@ -1211,7 +1211,9 @@ pub(crate) fn form_config(form: &ServerForm) -> Option<(BackendConfig, Option<St
     let base_url = if s.needs_address { Some(form.address.trim().trim_end_matches('/').to_string()) } else { s.base_url.map(str::to_string) };
     let model = Some(form.choice.chosen()).filter(|m| !m.is_empty()).unwrap_or(s.default_model).to_string();
     let model = if s.needs_address && form.choice.chosen().is_empty() { String::new() } else { model };
-    let key = Some(form.key.trim().to_string()).filter(|k| !k.is_empty());
+    let key = Some(form.key.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .filter(|_| !s.needs_address || form_address(&form.key_address) == form_address(&form.address));
     Some((BackendConfig { name, kind: s.kind, model, base_url, ssh_host: None, enabled: true }, key))
 }
 

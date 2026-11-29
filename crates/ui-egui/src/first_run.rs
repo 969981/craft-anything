@@ -76,9 +76,9 @@ fn show_footer(app: &mut CraftApp, ui: &mut Ui, footer: egui::Rect, step: FirstR
     let names = ["Welcome", "AI Setup", "Purpose", "Ready"];
     let label = format!("{:02} / 04   {}", step.index() + 1, tr(names[step.index()]));
     let g = widgets::label_galley(ui, &label, theme::LABEL, t.text_dim);
-    let bar_w: f32 = 34.0;
-    let bar_h: f32 = 3.0;
-    let gap: f32 = 6.0;
+    let bar_w = theme::STEP_BAR_SIZE.x;
+    let bar_h = theme::STEP_BAR_SIZE.y;
+    let gap = theme::STEP_BAR_GAP;
     let bars_total_w = 4.0 * bar_w + 3.0 * gap;
     let center_w = bars_total_w.max(g.size().x);
     let center_left = row.center().x - center_w / 2.0;
@@ -214,9 +214,7 @@ fn brain(app: &mut CraftApp, ui: &mut Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let active_name = app.default_builder().or_else(|| app.state.backend.clone());
             let (bg, border, dot, text_col, label) = if let Some(name) = active_name {
-                let bg = if t.dark() { egui::Color32::from_rgba_unmultiplied(0x12, 0x75, 0x36, 40) } else { egui::Color32::from_rgb(0xe8, 0xf5, 0xeb) };
-                let border = if t.dark() { t.success } else { egui::Color32::from_rgb(0xc8, 0xe6, 0xcf) };
-                (bg, border, t.success, t.success, format!("{name} active"))
+                (t.success_soft(), t.success_border(), t.success, t.success, crate::i18n::trf("{name} active", &[("name", &name)]))
             } else if app.detecting {
                 (t.raised, t.card_border, t.accent, t.text_dim, tr("Looking for AI…"))
             } else {
@@ -414,7 +412,7 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
     let name = d.suggestion.name.clone();
     let on = app.state.backend.as_ref() == Some(&name);
     let configured = app.backends.iter().any(|b| b.name == name);
-    let selected_fill = if t.dark() { t.accent_soft } else { egui::Color32::from_rgb(0xf5, 0xec, 0xe5) };
+    let selected_fill = t.warm_selection();
     let selected_border = if t.dark() { t.accent } else { t.text };
     let frame = egui::Frame::new()
         .fill(if on { selected_fill } else { t.card })

@@ -782,7 +782,7 @@ impl AiHub {
             None => chat_model_of(name, kind, address, key.clone(), &models, true)?,
         };
         let config = BackendConfig { name: name.to_string(), kind, model: model.clone(), base_url: Some(address.to_string()), ssh_host: None, enabled: true };
-        self.add_backend(config, key)?;
+        self.add_backend_until(config, key, cancel)?;
         Ok(model)
     }
 

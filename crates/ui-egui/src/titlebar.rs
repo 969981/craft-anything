@@ -130,26 +130,32 @@ fn ui_scale_control(app: &mut CraftApp, ui: &mut Ui, s: f32) {
     let current = crate::bounded_zoom(app.settings.ui_scale);
     let pct = (current * 100.0).round() as i32;
     let label = format!("{pct}%");
-    let btn = egui::Button::new(RichText::new(&label).size(theme::CAPTION * s).color(t.text_dim))
-        .fill(t.raised)
-        .stroke(egui::Stroke::new(s, t.card_border))
-        .corner_radius(t.r_sm())
-        .min_size(Vec2::new(46.0 * s, (CONTROL - 4.0) * s));
-    let resp = ui.add(btn).on_hover_text(tr("UI scale"));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr("UI scale")));
+    let resp = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding *= s;
+            let btn = egui::Button::new(RichText::new(&label).size(theme::CAPTION * s).color(t.text_dim))
+                .fill(t.raised)
+                .stroke(egui::Stroke::new(s, t.card_border))
+                .corner_radius(t.r_sm())
+                .min_size(Vec2::new(46.0 * s, theme::ControlSize::Small.height() * s));
+            ui.add(btn)
+        })
+        .inner
+        .on_hover_text(tr("UI scale"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{label} {}", tr("UI scale"))));
     egui::Popup::from_toggle_button_response(&resp).show(|ui| {
         ui.set_min_width(140.0);
         ui.horizontal(|ui| {
             let can_dec = current > *crate::ZOOM_RANGE.start() + 0.01;
             let can_inc = current < *crate::ZOOM_RANGE.end() - 0.01;
-            if ui.add_enabled(can_dec, egui::Button::new("−").min_size(Vec2::new(28.0, 24.0))).clicked() {
+            if widgets::scale_step_button(ui, can_dec, "−").clicked() {
                 app.set_ui_scale(ui.ctx(), current - 0.1);
             }
-            if ui.add(egui::Button::new(tr("Reset")).min_size(Vec2::new(56.0, 24.0))).clicked() {
+            if ui.add(egui::Button::new(tr("Reset")).min_size(Vec2::new(56.0, theme::ControlSize::Small.height()))).clicked() {
                 app.set_ui_scale(ui.ctx(), 1.0);
                 ui.close();
             }
-            if ui.add_enabled(can_inc, egui::Button::new("+").min_size(Vec2::new(28.0, 24.0))).clicked() {
+            if widgets::scale_step_button(ui, can_inc, "+").clicked() {
                 app.set_ui_scale(ui.ctx(), current + 0.1);
             }
         });

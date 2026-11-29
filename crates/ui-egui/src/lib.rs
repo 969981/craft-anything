@@ -2136,7 +2136,7 @@ impl CraftApp {
             self.applied_theme = Some(want);
         }
         let want_scale = bounded_zoom(self.settings.ui_scale);
-        if self.applied_ui_scale != Some(want_scale) {
+        if self.applied_ui_scale != Some(want_scale) || (ctx.zoom_factor() - want_scale).abs() > 0.001 {
             ctx.set_zoom_factor(want_scale);
             self.applied_ui_scale = Some(want_scale);
         }

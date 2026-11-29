@@ -207,6 +207,18 @@ impl Tokens {
         self.kind == ThemeKind::Studio
     }
 
+    pub fn success_soft(&self) -> Color32 {
+        if self.dark() { Color32::from_rgba_unmultiplied(0x12, 0x75, 0x36, 40) } else { Color32::from_rgb(0xe8, 0xf5, 0xeb) }
+    }
+
+    pub fn success_border(&self) -> Color32 {
+        if self.dark() { self.success } else { Color32::from_rgb(0xc8, 0xe6, 0xcf) }
+    }
+
+    pub fn warm_selection(&self) -> Color32 {
+        if self.dark() { self.accent_soft } else { Color32::from_rgb(0xf5, 0xec, 0xe5) }
+    }
+
     pub fn r_sm(&self) -> CornerRadius {
         CornerRadius::same(self.radius_sm as u8)
     }
@@ -417,6 +429,12 @@ pub mod pad {
 
 /// The sizes a control (button, icon button, switch, field) comes in. Height, label size, side
 /// padding and icon size go together, so two controls of one size always line up.
+/// Size of the − / + step buttons used in UI scale controls.
+pub const SCALE_STEP_BUTTON: egui::Vec2 = egui::vec2(28.0, ControlSize::Small.height());
+/// First-run 4-step footer bar dimensions.
+pub const STEP_BAR_SIZE: egui::Vec2 = egui::vec2(34.0, 3.0);
+pub const STEP_BAR_GAP: f32 = 6.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ControlSize {
     /// Inline and dense: toolbars, rows of a list, the workbench.

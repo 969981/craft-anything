@@ -382,7 +382,7 @@ fn always_for_this_project_on_a_consent_card_is_remembered() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "t", "r", TargetRef::None).unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+    engine.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
     let server = Server::new(engine, ServerOptions::default(), Box::new(Buf::default()));
     let inbox = Inbox::new(ws.inbox_dir());
 
@@ -425,7 +425,7 @@ fn an_inbox_failure_is_reported_instead_of_an_unanswered_consent_question() {
     let inbox = dir.path().join("inbox");
     std::fs::write(&inbox, b"Keep this existing file").unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(craft_anything_engine::inbox::InboxDir(inbox.clone())));
+    engine.session().ext.insert(Arc::new(craft_anything_engine::inbox::InboxDir::new(inbox.clone())));
     let server = Server::new(engine, ServerOptions::default(), Box::new(Buf::default()));
     assert!(server.ask_consent("web_session_run", "why", &CancelToken::default()).is_err());
     assert_eq!(std::fs::read(inbox).unwrap(), b"Keep this existing file");
@@ -794,7 +794,7 @@ fn stdio_cancel_inflight_tool_call_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "t", "r", TargetRef::None).unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+    engine.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
     let inbox = Inbox::new(ws.inbox_dir());
 
     let buf = Buf::default();
@@ -849,7 +849,7 @@ fn stdio_cancel_running_job_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "t", "r", TargetRef::None).unwrap();
     let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
-    engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+    engine.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
 
     let cmd = if cfg!(windows) {
         "echo started > started.txt & ping -n 31 127.0.0.1 > NUL & echo finished > finished.txt"

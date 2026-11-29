@@ -326,7 +326,7 @@ fn rebuild_question_ask(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
 /// Add a question's reported cost to the project's usage, as a build turn's cost is added.
 fn record_question_usage(ws: &Workspace, answered: &super::question::Answered) {
     let Some(cost) = answered.cost_usd.filter(|cost| cost.is_finite() && *cost > 0.0) else { return };
-    if let Err(e) = ProjectUsage::update(&ws.root, |u| u.add_turn(0, 0, Some(cost), answered.cost_is_estimate)) {
+    if let Err(e) = ws.identity().and_then(|identity| ProjectUsage::update_project(identity, |u| u.add_turn(0, 0, Some(cost), answered.cost_is_estimate))) {
         log::warn!("Couldn't record the question's cost in {}: {}", ws.root.display(), e.message);
     }
 }
@@ -547,7 +547,7 @@ fn rebuild_check(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
         return Err(ToolError::new(ErrorCode::FeatureMissing, "This builder can't check its own work while it builds.")
             .with_remediation("Finish the turn: Craft Anything checks the build after it."));
     }
-    let asks = Inbox::new(self_check::asks_dir(&ws.root));
+    let asks = Inbox::for_project(&ws, self_check::asks_dir(&ws.root));
     let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the build", "", Vec::new(), false, None)?;
     ctx.report(None, "Checking the build against the original…");
     let cancel = ctx.cancel.clone();
@@ -918,7 +918,7 @@ mod tests {
         assert!(e.call("rebuild_check", json!({"project": d.path().join("nope")}), ok()).is_err(), "not a project");
         assert!(e.call("rebuild_check", json!({"wait_minutes": 1}), ok()).is_err(), "no project and no inbox to infer it from");
         // A stand-in for the run: answer the first check request with a report.
-        let asks = Inbox::new(self_check::asks_dir(&ws.root));
+        let asks = Inbox::for_project(&ws, self_check::asks_dir(&ws.root));
         let answerer = std::thread::spawn(move || {
             for _ in 0..200 {
                 if let Some(r) = asks.pending().first() {
@@ -930,7 +930,7 @@ mod tests {
             false
         });
         // The project comes from the tool server's inbox (<project>/inbox) when not given.
-        e.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        e.session().ext.insert(Arc::new(InboxDir::new(ws.inbox_dir())));
         let v = e.call("rebuild_check", json!({"wait_minutes": 1}), ok()).unwrap().to_json();
         assert!(answerer.join().unwrap(), "the request reached checks/asks/");
         assert_eq!(v["result"]["report"], "build: passed — Build succeeded.");

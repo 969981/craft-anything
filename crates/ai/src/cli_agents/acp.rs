@@ -1594,7 +1594,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt
 
         let mut deep = super::super::CliSpec::new(grok_config(), quiet, false, None);
         deep.deep = true;
-        deep.builder = Some(super::super::Builder { investigation: None, inbox: std::env::temp_dir() });
+        deep.builder = Some(super::super::Builder { investigation: None, inbox: std::env::temp_dir(), inbox_generation: None });
         let Some(build) = super::super::acp_for(&deep) else { panic!("a deep build is allowed") };
         assert!(build.access_error.is_none() && build.validation_error.is_none());
         assert_eq!(build.args, ["agent", "--no-leader", "stdio"]);

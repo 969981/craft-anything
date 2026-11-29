@@ -71,6 +71,9 @@ pub enum Command {
         /// `core_action_approve`); the Craft Anything app answers them.
         #[arg(long)]
         inbox: Option<PathBuf>,
+        /// Expected local project generation, carried by a building run.
+        #[arg(long, requires = "inbox", hide = true)]
+        inbox_generation: Option<String>,
         /// Target metadata from the desktop (JSON); repeat for each target, active target last.
         #[arg(long = "target")]
         targets: Vec<String>,
@@ -114,7 +117,11 @@ pub enum Command {
     /// For a coding agent's hook, run after each of its tool calls: hand over the notes the person
     /// added while it works (printed as the hook's JSON; nothing when none wait).
     #[command(hide = true)]
-    BuilderNotes { dir: PathBuf },
+    BuilderNotes {
+        dir: PathBuf,
+        #[arg(long)]
+        inbox_generation: Option<String>,
+    },
     /// Run a tool by name: `craft-anything-cli <tool> [path] [--key value] [--json '{..}' | @file.json | -]`.
     #[command(external_subcommand)]
     Tool(Vec<String>),
@@ -255,14 +262,35 @@ fn run(cli: Cli) -> u8 {
     let f = cli.format();
     match &cli.command {
         // Runs after every tool call of a builder: no engine, nothing but the hook's JSON on stdout.
-        Command::BuilderNotes { dir } => {
+        Command::BuilderNotes { dir, inbox_generation } => {
             use craft_anything_ai::rebuild::notes;
-            if let Some(out) = notes::hook_output(&notes::claim(dir)) {
+            let claimed = if let Some(expected) = inbox_generation {
+                let Some(parent) = dir.parent() else { return 1 };
+                let inbox = craft_anything_engine::inbox::Inbox::new(parent);
+                match inbox.expect_generation(expected).and_then(|()| inbox.with_reservation(|_| Ok(notes::claim(dir)))) {
+                    Ok(claimed) => claimed,
+                    Err(error) => {
+                        eprintln!("craft-anything builder-notes: {}", error.message);
+                        return 1;
+                    }
+                }
+            } else {
+                notes::claim(dir)
+            };
+            if let Some(out) = notes::hook_output(&claimed) {
                 println!("{out}");
             }
             0
         }
-        Command::Mcp { all_tools, restricted, allow_web, allow_capture, inbox, targets } => {
+        Command::Mcp { all_tools, restricted, allow_web, allow_capture, inbox, inbox_generation, targets } => {
+            // Check before make_engine can attach the nested investigation project.
+            let bound_inbox = inbox.as_ref().map(|dir| craft_anything_engine::inbox::InboxDir::new(dir.clone()));
+            if let (Some(bound), Some(expected)) = (&bound_inbox, inbox_generation)
+                && let Err(error) = bound.inbox.expect_generation(expected)
+            {
+                eprintln!("craft-anything mcp: {}", error.message);
+                return 1;
+            }
             let engine = match make_engine(cli.project.as_deref(), cli.deep_for_run()) {
                 Ok(e) => e,
                 Err(e) => {
@@ -270,8 +298,8 @@ fn run(cli: Cli) -> u8 {
                     return 1;
                 }
             };
-            if let Some(dir) = inbox {
-                engine.session().ext.insert(Arc::new(craft_anything_engine::inbox::InboxDir(dir.clone())));
+            if let Some(bound) = bound_inbox {
+                engine.session().ext.insert(Arc::new(bound));
                 // A builder can generate game assets with the person's keys (one per asset
                 // provider), read here from the keychain so none appears on a command line or in
                 // a log.

@@ -1425,16 +1425,23 @@ impl AiHub {
         transcript: Option<PathBuf>,
         deep: bool,
         notes: Option<PathBuf>,
+        project: Option<craft_anything_engine::workspace::ProjectIdentity>,
     ) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
         let toolsets = if deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
-        self.start_loop(entry, &toolsets, LoopConfig { beginner, transcript, deep, lean_for_local: true, notes, ..LoopConfig::default() })
+        self.start_loop(entry, &toolsets, LoopConfig { beginner, transcript, project, deep, lean_for_local: true, notes, ..LoopConfig::default() })
     }
 
     /// Start the asset extractor: our agent loop with the Build tools and the game archive tools.
-    pub fn start_extractor(&self, entry: &BackendEntry, beginner: bool, transcript: Option<PathBuf>) -> Result<ApiConversation, ToolError> {
+    pub fn start_extractor(
+        &self,
+        entry: &BackendEntry,
+        beginner: bool,
+        transcript: Option<PathBuf>,
+        project: Option<craft_anything_engine::workspace::ProjectIdentity>,
+    ) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
-        let cfg = LoopConfig { beginner, transcript, deep: true, ..LoopConfig::default() };
+        let cfg = LoopConfig { beginner, transcript, project, deep: true, ..LoopConfig::default() };
         self.start_loop(entry, &[Toolset::Core, Toolset::Build, Toolset::Formats], cfg)
     }
 

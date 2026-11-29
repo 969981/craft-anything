@@ -340,9 +340,12 @@ impl CraftApp {
         if self.running() {
             return;
         }
-        let Some(ws) = self.workspace.clone() else { return };
+        let Some(mut ws) = self.workspace.clone() else { return };
+        if let Err(error) = ws.reload() {
+            self.state.feed.push(FeedItem::Error { message: error.message, remediation: error.remediation, log: None });
+            return;
+        }
         let Some(backend) = self.builder_backend(ws.manifest.builder.as_deref()) else { return self.need_builder(false) };
-        let ws = Workspace::open(&ws.root).unwrap_or(ws);
         let opts = RunOptions { continuing: true, ..self.run_options(Some(backend), None, None, Vec::new()) };
         self.start_run_with(ws, opts);
     }
@@ -373,7 +376,7 @@ impl CraftApp {
         let job = self.jobs.spawn(tr("Send the answer"), false, move |_| {
             let result = match sender {
                 Some(sender) => sender.answer_as(&id, &answer, &shown),
-                None => Inbox::new(ws.inbox_dir()).answer_recorded(&ws, &id, &answer, &shown),
+                None => Inbox::for_project(&ws, ws.inbox_dir()).answer_recorded(&ws, &id, &answer, &shown),
             };
             Ok(Done::ProjectAnswer { root: ws.root, id, shown, result })
         });
@@ -636,7 +639,14 @@ impl CraftApp {
                 }
             } else if !left.is_empty() {
                 // Another project's notes start its next run in the background.
-                let Ok(ws) = Workspace::open(&root) else { continue };
+                let ws = match self.runs.get(&root).map(RebuildRun::workspace).transpose() {
+                    Ok(Some(ws)) => ws,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        self.toast(error.message, true);
+                        continue;
+                    }
+                };
                 let Some(backend) = self.builder_backend(ws.manifest.builder.as_deref()) else { continue };
                 let opts = RunOptions { carried_notes, ..self.run_options(Some(backend), Some(message), Some(shown), pictures) };
                 if let Err(e) = self.launch(ws, opts) {
@@ -2666,8 +2676,11 @@ impl CraftApp {
     }
 
     fn resume_with_notes(&mut self, message: Option<String>, shown: Option<String>, pictures: Vec<PathBuf>, carried_notes: Vec<rebuild::notes::Carried>) {
-        let Some(ws) = self.workspace.clone() else { return };
-        let ws = Workspace::open(&ws.root).unwrap_or(ws);
+        let Some(mut ws) = self.workspace.clone() else { return };
+        if let Err(error) = ws.reload() {
+            self.state.feed.push(FeedItem::Error { message: error.message, remediation: error.remediation, log: None });
+            return;
+        }
         let Some(backend) = self.builder_backend(ws.manifest.builder.as_deref()) else { return self.need_builder(false) };
         let opts = RunOptions { carried_notes, ..self.run_options(Some(backend), message, shown, pictures) };
         self.start_run_with(ws, opts);
@@ -2721,6 +2734,25 @@ mod tests {
         app.settings.build.parallel = 1;
         app.runs = rebuild::RunSet::new(1).with_starter(runs.starter());
         app
+    }
+
+    #[test]
+    fn a_stale_open_project_cannot_resume_its_request_in_a_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(directory.path(), "Old", "Old project", TargetRef::None, None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(old.clone());
+        settle_conversation(&mut app);
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(directory.path(), "Current", "New project", TargetRef::None, None).unwrap();
+        let manifest = std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+        app.continue_build();
+        app.resume_with_notes(Some("The old follow-up".into()), Some("Old words".into()), vec![], vec![]);
+        assert!(runs.started().is_empty(), "neither Continue nor a follow-up may adopt the replacement project");
+        assert_eq!(app.workspace.as_ref().unwrap().manifest.generation, old.manifest.generation);
+        assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { message, .. } if message.contains("deleted, replaced"))));
+        assert_eq!(std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
     }
 
     #[test]

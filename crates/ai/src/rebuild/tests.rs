@@ -3375,7 +3375,7 @@ fn a_key_removed_through_a_run_stops_being_spent_by_every_run_and_the_app() {
     drop(shown);
     // The app asks in a project of its own, as a run working in its session would.
     let ws_c = Workspace::create(dir.path(), "c", "Make a game", TargetRef::None).unwrap();
-    app.session().ext.insert(Arc::new(InboxDir(ws_c.inbox_dir())));
+    app.session().ext.insert(Arc::new(InboxDir::new(ws_c.inbox_dir())));
     let store = crate::KeyStore::file_only(dir.path().join("keys.toml"));
     store.set(crate::keys::FAL_KEY, "k-1").unwrap();
     a.load_asset_keys(&store);
@@ -5482,10 +5482,10 @@ fn a_busy_stop_lock_never_fails_a_request() {
     craft_anything_engine::tools::deep::stop_for(&ws.root).unwrap();
     let lock = std::fs::OpenOptions::new().read(true).write(true).open(ws.root.join(craft_anything_engine::tools::deep::STOP_LOCK)).unwrap();
     lock.lock().unwrap();
-    super::let_ghidra_run_again(&ws.root, std::time::SystemTime::now());
+    super::let_ghidra_run_again(&ws, std::time::SystemTime::now());
     assert!(craft_anything_engine::tools::deep::stopped(&ws.root), "couldn't take the lock, so it stays off");
     lock.unlock().unwrap();
-    super::let_ghidra_run_again(&ws.root, std::time::SystemTime::now());
+    super::let_ghidra_run_again(&ws, std::time::SystemTime::now());
     assert!(!craft_anything_engine::tools::deep::stopped(&ws.root));
 }
 

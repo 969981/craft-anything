@@ -62,11 +62,11 @@ pub fn specs() -> Vec<ToolSpec> {
 }
 
 pub(crate) fn inbox(ctx: &Ctx<'_>) -> Option<Inbox> {
-    ctx.session.ext.get::<InboxDir>().map(|d| Inbox::new(d.0.clone()))
+    ctx.session.ext.get::<InboxDir>().map(|d| d.inbox.clone())
 }
 
 pub(crate) fn workspace_of(inbox: &Inbox) -> Option<Workspace> {
-    inbox.dir().parent().and_then(|root| Workspace::open(root).ok())
+    inbox.workspace().ok().flatten()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -430,7 +430,7 @@ pub fn approve_with(
         Outcome::Refuse(why) => Ok(Err(why)),
         Outcome::RefuseKind { why, kind } => {
             if let Some(inbox) = inbox {
-                crate::inbox::Activity::approval_refused(inbox.dir(), kind);
+                crate::inbox::Activity::approval_refused(inbox, kind);
             }
             Ok(Err(why))
         }
@@ -1450,7 +1450,7 @@ mod tests {
             m.approvals.insert(ActionKind::Publish, Approval::Ask);
         })
         .unwrap();
-        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::new(w.inbox_dir())));
         let inbox = Inbox::new(w.inbox_dir());
         let answerer = std::thread::spawn(move || {
             for _ in 0..100 {
@@ -1517,7 +1517,7 @@ mod tests {
     fn a_projects_choice_decides_whether_questions_reach_the_person() {
         let (_d, w) = ws();
         let e = crate::Engine::new(crate::testing::session());
-        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::new(w.inbox_dir())));
         let call = |id: &str, p: Value| e.call(id, p, crate::CallOptions::new(crate::Caller::Mcp)).unwrap().to_json()["result"].clone();
         let ask = || call("core_person_ask", json!({"question": "Blue or red?", "choices": ["Blue", "Red"]}));
         // Auto mode is on and nothing is chosen: the builder decides, and says so.
@@ -1567,7 +1567,7 @@ mod tests {
         let (_d, w) = ws();
         let e = crate::Engine::new(crate::testing::session());
         assert!(e.session().settings.auto_mode, "on by default");
-        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(InboxDir::new(w.inbox_dir())));
         let call = |tool: &str, input: Value| {
             e.call("core_action_approve", json!({"tool_name": tool, "input": input}), crate::CallOptions::new(crate::Caller::Mcp)).unwrap().to_json()
         };

@@ -950,6 +950,8 @@ pub struct Builder {
     pub investigation: Option<PathBuf>,
     /// Where questions and approvals for the person go.
     pub inbox: PathBuf,
+    /// The project this command was prepared for, including a delayed local MCP startup.
+    pub inbox_generation: Option<String>,
 }
 
 /// Our MCP server for `spec`, in the run's mode whatever the saved settings say; a builder's lists
@@ -959,6 +961,9 @@ fn mcp_for(spec: &CliSpec, remote: bool) -> McpCommand {
         Some(b) => McpCommand::local_or_remote(remote, b.investigation.clone(), Some(b.inbox.clone())),
         None => McpCommand::local_or_remote(remote, spec.project.clone(), None),
     };
+    if !remote && let Some(generation) = spec.builder.as_ref().and_then(|builder| builder.inbox_generation.as_ref()) {
+        mcp.args.extend(["--inbox-generation".into(), generation.clone()]);
+    }
     mcp.args.push(if spec.deep { "--deep" } else { "--clean-room" }.into());
     if spec.deep && spec.builder.is_some() {
         mcp.args.push("--all-tools".into());
@@ -3053,7 +3058,11 @@ mod tests {
         assert!(!["Read", "Glob", "Grep"].iter().any(|t| allowed.contains(&t.to_string())), "every read goes through the approval tool: {allowed:?}");
         let spec = |deep, builder: bool| CliSpec {
             deep,
-            builder: builder.then(|| Builder { investigation: None, inbox: PathBuf::from("/p/inbox") }),
+            builder: builder.then(|| Builder {
+                investigation: None,
+                inbox: PathBuf::from("/p/inbox"),
+                inbox_generation: Some("0123456789abcdef0123456789abcdef".into()),
+            }),
             ..CliSpec::new(
                 BackendConfig {
                     name: "Claude".into(),
@@ -3074,6 +3083,13 @@ mod tests {
         // A chat's server runs in the chat's mode too, whatever was saved.
         assert!(args(true, false).contains(&"--deep".to_string()) && !args(true, false).contains(&"--all-tools".to_string()));
         assert!(args(false, false).contains(&"--clean-room".to_string()));
+        let local = mcp_for(&spec(true, true), false);
+        assert!(local.args.windows(2).any(|args| args == ["--inbox-generation", "0123456789abcdef0123456789abcdef"]));
+        let remote = mcp_for(&spec(true, true), true);
+        assert!(!remote.args.contains(&"--inbox-generation".into()) && remote.notes.is_none());
+        let built = build_args(adapter_for("claude-code").as_ref(), &BackendOptions::default(), "build it", "PRE", &local, None, Access::Build);
+        let settings = &built[built.iter().position(|arg| arg == "--settings").unwrap() + 1];
+        assert!(settings.contains("--inbox-generation 0123456789abcdef0123456789abcdef"), "the notes hook must carry the same original project generation");
     }
 
     #[test]
@@ -3751,7 +3767,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             let options = BackendOptions { command: Some(program.display().to_string()), timeout_secs: Some(20), ..Default::default() };
             let mut spec = CliSpec::new(config, options, false, Some(dir.path().to_path_buf()));
             spec.preamble = Some(preamble.into());
-            spec.builder = Some(Builder { investigation: None, inbox: dir.path().join("inbox") });
+            spec.builder = Some(Builder { investigation: None, inbox: dir.path().join("inbox"), inbox_generation: None });
             let mut c = CliConversation::new(spec);
             c.send(&prompt);
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -4210,7 +4226,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
                 };
                 let mut spec = CliSpec::new(config, BackendOptions::default(), false, Some(PathBuf::from("/p/investigation")));
                 spec.deep = deep;
-                spec.builder = builder.then(|| Builder { investigation: Some(PathBuf::from("/p/investigation")), inbox: PathBuf::from("/p/inbox") });
+                spec.builder = builder.then(|| Builder {
+                    investigation: Some(PathBuf::from("/p/investigation")),
+                    inbox: PathBuf::from("/p/inbox"),
+                    inbox_generation: None,
+                });
                 spec.targets = vec![TargetContext { path: PathBuf::from("/p/original.bin"), sha256: "0".repeat(64), kind: TargetKind::Elf, raw: None }];
                 let mcp = mcp_for(&spec, true);
                 assert_eq!(mcp.command, "craft-anything-cli", "the remote PATH's");

@@ -220,15 +220,19 @@ fn note_with_just_asked(text: String, ws: &Workspace, clean_room: bool, skip: &[
 /// covers, so it's only logged.
 fn resume_ghidra<'a>(ws: &Workspace, notes: impl IntoIterator<Item = &'a Note>) {
     let Some(asked) = notes.into_iter().filter(|n| !n.text.trim().is_empty()).map(|n| n.added).max() else { return };
-    let_ghidra_run_again(&ws.root, asked);
+    let_ghidra_run_again(ws, asked);
 }
 
 /// A request made at `asked` (a message or a note): Ghidra may be used again for `project` if the
 /// person stopped it before then (#948). Neither kind of request fails when that can't be done (the
 /// stop's lock is busy, a file can't be removed): Ghidra stays off, the built-in engine covers it,
 /// and it's logged.
-fn let_ghidra_run_again(project: &std::path::Path, asked: std::time::SystemTime) {
-    if let Err(e) = craft_anything_engine::tools::deep::resume_for(project, asked) {
+fn let_ghidra_run_again(workspace: &Workspace, asked: std::time::SystemTime) {
+    let resumed = (|| {
+        let _project = workspace.reserve().map_err(|error| std::io::Error::other(error.message))?;
+        craft_anything_engine::tools::deep::resume_for(&workspace.root, asked)
+    })();
+    if let Err(e) = resumed {
         log::warn!("couldn't let Ghidra be used again for this project: {e}");
     }
 }
@@ -308,26 +312,41 @@ pub struct AnswerSender {
 impl AnswerSender {
     /// Save the shown words before publishing the complete answer, returning its identity.
     pub fn answer_as(&self, id: &str, answer: &Answer, shown: &str) -> Result<String, ToolError> {
-        self.inbox.answer_with(id, answer, shown, |request, submission| {
-            self.feed.lock().unwrap_or_else(PoisonError::into_inner).persist_submission(request, shown, submission)
+        // A worker also takes its feed mutex before the lifecycle reservation. Keeping that
+        // order here avoids a cycle with a save while deletion waits for exclusive access.
+        let mut feed = self.feed.lock().unwrap_or_else(PoisonError::into_inner);
+        self.inbox.answer_with(id, answer, shown, |request, submission, guard| {
+            let guard = guard.ok_or_else(|| ToolError::invalid("This reply has no project reservation."))?;
+            feed.persist_submission(request, shown, submission, guard)
         })
     }
 
     /// Project a clone on a worker. Release the in-memory mutex before reading receipt files.
     pub fn display_feed(&self) -> Vec<feed::FeedItem> {
         let mut items = self.feed.lock().unwrap_or_else(PoisonError::into_inner).items().to_vec();
-        feed::project_deliveries(&self.root, &mut items);
+        if let Err(error) = self.inbox.with_reservation(|_| {
+            feed::project_deliveries(&self.root, &mut items);
+            Ok(())
+        }) {
+            items.insert(0, feed::FeedItem::Error { message: error.message, remediation: error.remediation, log: None });
+        }
         items
     }
 }
 
 impl RebuildRun {
+    /// The current manifest of this run's original project, never a replacement at its path.
+    pub fn workspace(&self) -> Result<Workspace, ToolError> {
+        self.inbox.workspace()?.ok_or_else(|| ToolError::invalid("This run has no project identity."))
+    }
+
     /// Start a run on a worker thread. Fails fast (before any work) when no coding agent is set up.
     pub fn start(hub: &AiHub, ws: Workspace, mut opts: RunOptions) -> Result<RebuildRun, ToolError> {
         // The project as it is now. A run that waited in the queue, or one started as the project's
         // last run was ending, holds a copy from before that run's last saves (its session), and
         // everything below, the worker's saves included, works from this copy.
-        let ws = Workspace::open(&ws.root).unwrap_or(ws);
+        let mut ws = ws;
+        ws.reload()?;
         let queued = queued_request::restore(&ws, &mut opts)?;
         let run = Self::start_prepared(hub, ws.clone(), opts)?;
         queued_request::finished(&ws, queued.as_ref());
@@ -370,9 +389,17 @@ impl RebuildRun {
                 // continuation and no study kept in this mode) starts a new one.
                 let continuing = opts.continuing || (opts.message.is_none() && kept_without_api.in_mode);
                 if !continuing && !ws.capture_dir().exists() {
+                    let _project = ws.reserve()?;
                     let _ = std::fs::remove_file(ws.transcript_path());
                 }
-                Some(hub.start_builder(&entry, opts.beginner, Some(ws.transcript_path()), run_deep, Some(notes::notes_dir(&ws.inbox_dir())))?)
+                Some(hub.start_builder(
+                    &entry,
+                    opts.beginner,
+                    Some(ws.transcript_path()),
+                    run_deep,
+                    Some(notes::notes_dir(&ws.inbox_dir())),
+                    Some(ws.identity()?.clone()),
+                )?)
             }
         };
         // A chosen extractor (an API backend, e.g. Kimi K3) takes a game's files out after a fresh
@@ -380,8 +407,11 @@ impl RebuildRun {
         let fresh = opts.message.is_none() || !capture_in_mode(&ws, run_deep);
         let extractor = match extractor_entry {
             Some(e) if fresh && e.config.kind != BackendKind::AgentCli && !clean_room => {
-                let _ = std::fs::remove_file(ws.root.join(EXTRACT_TRANSCRIPT));
-                Some((e.config.name.clone(), hub.start_extractor(&e, opts.beginner, Some(ws.root.join(EXTRACT_TRANSCRIPT)))?))
+                {
+                    let _project = ws.reserve()?;
+                    let _ = std::fs::remove_file(ws.root.join(EXTRACT_TRANSCRIPT));
+                }
+                Some((e.config.name.clone(), hub.start_extractor(&e, opts.beginner, Some(ws.root.join(EXTRACT_TRANSCRIPT)), Some(ws.identity()?.clone()))?))
             }
             _ => None,
         };
@@ -390,12 +420,12 @@ impl RebuildRun {
         let running = Arc::new(AtomicBool::new(true));
         let preview: Arc<Mutex<Option<StaticServer>>> = Arc::default();
         let notes: Arc<Mutex<Vec<Note>>> = Arc::default();
-        let inbox = Inbox::new(ws.inbox_dir());
+        let inbox = Inbox::for_project(&ws, ws.inbox_dir());
         // Notes an earlier run never handed over (the app closed while they waited, #1620) wait for
         // this run's builder; their old files go before the app can add any to this one.
         let carried = if opts.message.as_ref().is_some_and(|message| !message.trim().is_empty()) { opts.carried_notes.as_slice() } else { &[] };
-        let left = notes::take_uncarried(&notes::notes_dir(&ws.inbox_dir()), carried);
-        craft_anything_engine::inbox::clear_activity(&ws.inbox_dir());
+        let left = inbox.with_reservation(|dir| Ok(notes::take_uncarried(&notes::notes_dir(dir), carried)))?;
+        inbox.clear_activity();
         if !left.is_empty() {
             left_notes_are_a_request(&mut ws);
         }
@@ -417,7 +447,7 @@ impl RebuildRun {
             notes: notes.clone(),
             feed: feed.clone(),
             assets: false,
-            usage: Some(UsageClock { root: root.clone(), since: Instant::now() }),
+            usage: Some(UsageClock { identity: ws.identity()?.clone(), since: Instant::now() }),
             self_check: None,
             reset_progress_after_notes: false,
             taken_in_turn: Vec::new(),
@@ -488,7 +518,7 @@ impl RebuildRun {
                 let notes = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
                 notes.iter().flat_map(|n| n.questions.iter().cloned()).collect()
             };
-            if let Ok(ws) = Workspace::open(&self.root) {
+            if let Ok(Some(ws)) = self.inbox.workspace() {
                 (file_text, questions) = note_with_just_asked(file_text, &ws, self.clean_room, &waiting);
             }
         }
@@ -496,7 +526,7 @@ impl RebuildRun {
         // The in-memory note keeps the raw text: if a later run takes it, that run filters the
         // answers by its own mode instead of inheriting this run's.
         let left = notes::Left { text: text.clone(), shown: shown.clone(), pictures: pictures.clone(), added: Some(added) };
-        if let Err(e) = notes::hand_over(&notes::notes_dir(self.inbox.dir()), id, &file_text, Some(&left)) {
+        if let Err(e) = self.inbox.with_reservation(|dir| notes::hand_over(&notes::notes_dir(dir), id, &file_text, Some(&left))) {
             log::warn!("A note waits for the builder's turn to end: {}", e.message);
         }
         self.notes.lock().unwrap_or_else(PoisonError::into_inner).push(Note { id, text, shown, pictures, questions, added });
@@ -512,9 +542,15 @@ impl RebuildRun {
     pub fn unsend(&self, id: u64) -> Option<Note> {
         let mut notes = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
         let i = notes.iter().position(|n| n.id == id)?;
-        let dir = notes::notes_dir(self.inbox.dir());
         // Taking its file back first means the agent can't claim it after this.
-        if !notes::take_back(&dir, id) && notes::was_read(&dir, id) {
+        let taken = self
+            .inbox
+            .with_reservation(|inbox| {
+                let dir = notes::notes_dir(inbox);
+                Ok(notes::take_back(&dir, id) || !notes::was_read(&dir, id))
+            })
+            .ok()?;
+        if !taken {
             return None;
         }
         Some(notes.remove(i))
@@ -671,7 +707,7 @@ struct Worker {
 
 /// The project a run records its usage in, and when it last did.
 struct UsageClock {
-    root: PathBuf,
+    identity: craft_anything_engine::workspace::ProjectIdentity,
     since: Instant,
 }
 
@@ -756,7 +792,7 @@ impl Worker {
         let Some(clock) = self.usage.as_mut() else { return };
         let ms = u64::try_from(clock.since.elapsed().as_millis()).unwrap_or(u64::MAX);
         clock.since = Instant::now();
-        let saved = ProjectUsage::update(&clock.root, |u| {
+        let saved = ProjectUsage::update_project(&clock.identity, |u| {
             u.work_ms = u.work_ms.saturating_add(ms);
             if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn {
                 u.tokens_incomplete |= *tokens_unknown;
@@ -764,7 +800,7 @@ impl Worker {
             }
         });
         if let Err(e) = saved {
-            log::warn!("Couldn't save the project's usage in {}: {}", clock.root.display(), e.message);
+            log::warn!("Couldn't save the project's usage in {}: {}", clock.identity.root().display(), e.message);
         }
     }
 
@@ -825,7 +861,7 @@ impl Worker {
         }
         let mut s = self.engine.session();
         s.open_project(project)?;
-        s.ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        s.ext.insert(Arc::new(InboxDir::for_project(ws)));
         Ok(())
     }
 
@@ -846,10 +882,13 @@ impl Worker {
             }
         }
         // They go in this message, so no hook hands them over again.
-        let dir = notes::notes_dir(&ws.inbox_dir());
-        for n in &notes {
-            notes::forget(&dir, n.id);
-        }
+        self.inbox.with_reservation(|inbox| {
+            let dir = notes::notes_dir(inbox);
+            for n in &notes {
+                notes::forget(&dir, n.id);
+            }
+            Ok(())
+        })?;
         notes.retain(|n| !n.text.trim().is_empty());
         if notes.is_empty() {
             return Ok(None);
@@ -875,7 +914,7 @@ impl Worker {
     /// Decides an ACP builder's permission requests with the same policy Claude Code's approval
     /// tool uses: allowed, refused, or asked of the person through this project's inbox.
     fn approver(&self, ws: &Workspace) -> crate::cli_agents::acp::Approver {
-        let inbox = ws.inbox_dir();
+        let inbox = Inbox::for_project(ws, ws.inbox_dir());
         let (auto_mode, clean_room) = {
             let s = self.engine.session();
             (s.settings.auto_mode, s.clean_room())
@@ -883,7 +922,7 @@ impl Worker {
         let stop = self.stop.clone();
         Arc::new(move |tool: &str, input: &Value| {
             let r = craft_anything_engine::tools::interaction_tools::approve_with(
-                Some(Inbox::new(inbox.clone())),
+                Some(inbox.clone()),
                 auto_mode,
                 clean_room,
                 tool,
@@ -919,7 +958,11 @@ impl Worker {
         };
         refuse_deep_session_reuse_in_clean_room(ws, &entry.config.model, &entry.options.args, deep)?;
         Ok(CliSpec {
-            builder: Some(Builder { investigation: Some(ws.investigation_dir()), inbox: ws.inbox_dir() }),
+            builder: Some(Builder {
+                investigation: Some(ws.investigation_dir()),
+                inbox: ws.inbox_dir(),
+                inbox_generation: Some(ws.identity()?.generation().unwrap_or("legacy").to_string()),
+            }),
             deep,
             targets,
             logs: Some(crate::failure_log::dir_in(&config_dir)),
@@ -951,7 +994,7 @@ impl Worker {
         kept_without_api: KeptHistory,
         opts: &RunOptions,
     ) -> Result<String, ToolError> {
-        let mut progress = BuildProgress::load(&ws.root)?;
+        let mut progress = BuildProgress::load_project(ws)?;
         *self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner) = kept_check::KeptChecks::from_saved(&progress, ws);
         let mut progress_available = true;
         let mut fingerprints = AppFingerprintCache::default();
@@ -959,9 +1002,9 @@ impl Worker {
         // unchanged files; restarting the app or resuming a paused run keeps the saved count.
         if opts.message.as_deref().is_some_and(|m| !m.trim().is_empty()) {
             progress.reset();
-            progress.save(&ws.root)?;
+            progress.save_project(ws)?;
             // Ghidra, if the person stopped it for this project, may be used again (#948).
-            let_ghidra_run_again(&ws.root, opts.asked);
+            let_ghidra_run_again(ws, opts.asked);
         }
         // Fail before any work when the agent's tools are missing or it can't sign in.
         let remote_host = entry.config.ssh_host.as_deref().map(str::trim).filter(|h| !h.is_empty());
@@ -1113,13 +1156,13 @@ impl Worker {
         let mut only_check = carrying_on && !first && opts.message.is_none() && ws.manifest.awaiting_check;
         loop {
             if !std::mem::take(&mut only_check) {
-                progress = BuildProgress::load(&ws.root)?;
+                progress = BuildProgress::load_project(ws)?;
                 if let Some(fingerprint) = self.progress_fingerprint(ws, &mut progress, &mut progress_available, &mut fingerprints)? {
                     progress.before_turn(fingerprint);
                     if progress.stalled() {
                         return Err(no_build_progress(ws));
                     }
-                    progress.save(&ws.root)?;
+                    progress.save_project(ws)?;
                 }
                 let doing = match (round, carrying_on) {
                     (0, false) => "Building the first version…",
@@ -1187,13 +1230,13 @@ impl Worker {
                 progress = self.progress_after_notes(ws)?;
                 if let Some(fingerprint) = self.progress_fingerprint(ws, &mut progress, &mut progress_available, &mut fingerprints)? {
                     progress.after_turn(fingerprint);
-                    progress.save(&ws.root)?;
+                    progress.save_project(ws)?;
                 }
                 // What the person added while the agent worked goes in before anything else.
                 if let Some((p, more)) = self.added(ws, deep, sees_pictures)? {
                     asked.extend(more);
                     progress.reset();
-                    progress.save(&ws.root)?;
+                    progress.save_project(ws)?;
                     ws.manifest.not_working_checks = 0;
                     prompt = p;
                     continue;
@@ -1219,14 +1262,14 @@ impl Worker {
             ws.save()?;
             // Kept for the next prompt when every check worked; saved after craft.json has the round.
             progress.checked = self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).saved_for(round);
-            progress.save(&ws.root)?;
+            progress.save_project(ws)?;
             for c in &checks {
                 self.emit(RunEvent::Checked(c.clone()));
             }
             if let Some((p, more)) = self.added(ws, deep, sees_pictures)? {
                 asked.extend(more);
                 progress.reset();
-                progress.save(&ws.root)?;
+                progress.save_project(ws)?;
                 ws.manifest.not_working_checks = 0;
                 prompt = p;
                 continue;
@@ -1238,7 +1281,7 @@ impl Worker {
                 // while the project was closed (or during this check) still starts an attempt.
                 if let Some(fingerprint) = self.progress_fingerprint(ws, &mut progress, &mut progress_available, &mut fingerprints)? {
                     progress.before_turn(fingerprint);
-                    progress.save(&ws.root)?;
+                    progress.save_project(ws)?;
                     if progress.stalled() {
                         return Err(no_build_progress(ws));
                     }
@@ -1298,10 +1341,10 @@ impl Worker {
     /// Read progress after the turn has ended. A consumed request resets the allowance on
     /// success, failure or cancellation; a failed save never acknowledges the pending reset.
     fn progress_after_notes(&mut self, ws: &Workspace) -> Result<BuildProgress, ToolError> {
-        let mut progress = BuildProgress::load(&ws.root)?;
+        let mut progress = BuildProgress::load_project(ws)?;
         if self.reset_progress_after_notes {
             progress.reset();
-            progress.save(&ws.root)?;
+            progress.save_project(ws)?;
             self.reset_progress_after_notes = false;
         }
         Ok(progress)
@@ -1327,7 +1370,7 @@ impl Worker {
                 *available = false;
                 progress.invalidate();
                 // Record errors remain errors: never overwrite a broken or newer record.
-                progress.save(&ws.root)?;
+                progress.save_project(ws)?;
                 self.emit(RunEvent::Agent(AgentEvent::Status {
                     text: format!("Build progress couldn't be checked ({}). Continuing without the unchanged-turn limit for this run.", e.message),
                 }));
@@ -1389,9 +1432,10 @@ impl Worker {
         let Some(from) = ws.manifest.agent_session.as_deref().and_then(|id| adapter.session_file(id)) else { return };
         let kept = match std::fs::metadata(&from) {
             Ok(m) if m.len() > MAX_KEPT_SESSION => Err(format!("it's over {} MB", MAX_KEPT_SESSION / 1_000_000)),
-            Ok(_) => std::fs::read(&from)
-                .map_err(|e| e.to_string())
-                .and_then(|b| craft_anything_platform::fs::write_atomic_private(&ws.agent_session_path(), &b).map_err(|e| e.message)),
+            Ok(_) => std::fs::read(&from).map_err(|e| e.to_string()).and_then(|b| {
+                let _project = ws.reserve().map_err(|e| e.message)?;
+                craft_anything_platform::fs::write_atomic_private(&ws.agent_session_path(), &b).map_err(|e| e.message)
+            }),
             Err(e) => Err(e.to_string()),
         };
         if let Err(why) = kept {
@@ -1714,6 +1758,7 @@ impl Worker {
         let dir = notes::notes_dir(&ws.inbox_dir());
         let mut read: Vec<Note> = {
             let mut notes = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
+            let _project = ws.reserve()?;
             let (read, waiting) = std::mem::take(&mut *notes).into_iter().partition(|n| notes::was_read(&dir, n.id));
             *notes = waiting;
             read
@@ -1740,7 +1785,10 @@ impl Worker {
             {
                 log::warn!("couldn't record which questions the builder was told: {}", e.message);
             }
-            notes::forget(&dir, n.id);
+            self.inbox.with_reservation(|_| {
+                notes::forget(&dir, n.id);
+                Ok(())
+            })?;
             self.emit(RunEvent::Note { shown: n.shown, pictures: n.pictures });
         }
         Ok(())
@@ -1773,12 +1821,12 @@ fn taken_prompt(taken: &[Note]) -> String {
 /// on the project as it is on disk: a run that waited in the queue holds a copy from before the
 /// run ahead of it finished, and saving that would undo what that run recorded (its session).
 fn left_notes_are_a_request(ws: &mut Workspace) {
-    let progress = BuildProgress::load(&ws.root).and_then(|mut p| {
+    let progress = BuildProgress::load_project(ws).and_then(|mut p| {
         p.reset();
-        p.save(&ws.root)
+        p.save_project(ws)
     });
     ws.manifest.not_working_checks = 0;
-    let checks = Workspace::open(&ws.root).and_then(|mut now| {
+    let checks = ws.identity().and_then(|identity| identity.workspace()).and_then(|mut now| {
         if now.manifest.not_working_checks == 0 {
             return Ok(());
         }
@@ -1928,11 +1976,15 @@ const HANDOFF_CHARS: usize = 16_000;
 
 /// The builder's session as the project kept it, if it did.
 fn kept_session_bytes(ws: &Workspace) -> Option<Vec<u8>> {
+    let identity = ws.identity().ok()?;
+    identity.check_read(&ws.root).ok()?;
     let path = ws.agent_session_path();
     if std::fs::metadata(&path).ok()?.len() > MAX_KEPT_SESSION {
         return None;
     }
-    std::fs::read(path).ok()
+    let bytes = std::fs::read(path).ok()?;
+    identity.check_read(&ws.root).ok()?;
+    Some(bytes)
 }
 
 /// The kept session as text, for a handoff (a broken byte doesn't lose the rest).

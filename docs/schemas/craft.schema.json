@@ -101,6 +101,13 @@
       "type": "boolean",
       "default": false
     },
+    "generation": {
+      "description": "Immutable identity assigned on creation. None identifies a legacy project, whose open\nwriters also retain the original directory handle.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "last_reply": {
       "description": "The agent's last plain-words summary, shown when the project is reopened.",
       "type": "string",

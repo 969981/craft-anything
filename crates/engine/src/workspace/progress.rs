@@ -98,6 +98,20 @@ impl BuildProgress {
         serde_json::from_value(doc).map_err(|e| not_ours(format!("Couldn't read {BUILD_PROGRESS_FILE}: {e}")))
     }
 
+    pub fn load_project(workspace: &Workspace) -> Result<Self, ToolError> {
+        let identity = workspace.identity()?;
+        identity.check_read(&workspace.root)?;
+        let progress = Self::load(&workspace.root)?;
+        identity.check_read(&workspace.root)?;
+        Ok(progress)
+    }
+
+    /// A run keeps the workspace identity it opened, even after deletion and path reuse.
+    pub fn save_project(&self, workspace: &Workspace) -> Result<(), ToolError> {
+        let _project = workspace.reserve()?;
+        self.save(&workspace.root)
+    }
+
     pub fn save(&self, root: &Path) -> Result<(), ToolError> {
         if self.version > BUILD_PROGRESS_VERSION {
             return Err(ToolError::unsupported("The newer build progress record can't be overwritten."));

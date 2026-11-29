@@ -7,7 +7,8 @@ is `crates/engine/src/versioned.rs`.
 
 | File | Owner | Current version | Older files | Newer files |
 |---|---|---|---|---|
-| `<project>/craft.json` | `engine::workspace` (`Manifest`) | `MANIFEST_VERSION` = 7 (`version`; missing = 0; 3 adds `approvals`, 4 adds the saved builder session's mode `agent_session_deep`, 5 adds the current capture's mode `capture_deep`, 6 adds the toolchain a move to another language was confirmed with, `toolchain`, 7 adds the optional website-language choice `website_language`; a version-3 session and a version-4 capture migrate as Deep) | brought forward, saved as current | opened read-only: saving is refused, also by a build that read the file before a newer one brought it forward (builds before version 6 don't check this, so close them before running a newer one on the same project) |
+| `<project>/craft.json` | `engine::workspace` (`Manifest`) | `MANIFEST_VERSION` = 8 (`version`; missing = 0; 3 adds `approvals`, 4 adds the saved builder session's mode `agent_session_deep`, 5 adds the current capture's mode `capture_deep`, 6 adds the toolchain a move to another language was confirmed with, `toolchain`, 7 adds the optional website-language choice `website_language`, 8 adds an optional immutable project `generation` without changing version-7 fields; a version-3 session and a version-4 capture migrate as Deep) | brought forward, saved as current | opened read-only: saving is refused, also by a build that read the file before a newer one brought it forward (builds before version 6 don't check this, so close them before running a newer one on the same project) |
+| `<project>/inbox/project-lifecycle.json` | `engine::workspace::lifecycle` (under the permanent `inbox/project.lock`) | `kind = "craft-anything-project-lifecycle"`, `version = 1`; generation, original creation time, `app_in_root` and `preparing`/`active`/`terminal` state | only a legacy manifest without a generation can initialize a missing record on its first mutation; reads do not create it | unknown, malformed, linked or non-regular records are preserved and writes are refused |
 | `<project>/inbox/build-progress.json` | `engine::workspace::progress` (`BuildProgress`; written only by the rebuild run) | `BUILD_PROGRESS_VERSION` = 2 (`version`; missing = 0; 2 adds `checked`, the round kept while nothing it looked at changes) | brought forward; an absent file starts with no counted turns | the build stops and the record is left unchanged |
 | `<project>/inbox/queued-request.json` | `ai::rebuild::queued_request` (`QueuedRequest`; written before a run joins the queue) | 3 (`version`, required; `message` and original request time `asked`, optional `shown`, `shown_pictures` and `carried_notes` defaulting to empty lists; carried notes record their id and original text, shown text, pictures and known time; schema derived from the record type) | version 1 has no carried-note identities, so separately waiting notes are preserved; versions 1 and 2 have no request time and migrate with the Unix epoch; an absent file means no queued request | the start stops and the record is left unchanged |
 | `config.toml` (`settings::config_dir()`) | `engine::settings` (`Settings`) | `SETTINGS_VERSION` = 2 (`version`; missing = 0; 2 moved `[engines.ghidra] enabled` to `deep_mode`) | brought forward | loaded, never saved over |
@@ -27,7 +28,7 @@ A saved `User` message with pictures is `{text, pictures: [paths]}`, where the p
 copies in the project's `attachments/`; one without pictures stays the plain string earlier
 versions wrote.
 
-Other JSON in a project (`assets.json`, `inbox/` except `build-progress.json`, `queued-request.json` and `*.delivery.json`, `checks/`,
+Other JSON in a project (`assets.json`, `inbox/` except `build-progress.json`, `queued-request.json`, `project-lifecycle.json` and `*.delivery.json`, `checks/`,
 evidence records) has no version yet; add one the first time its shape changes.
 
 The queued request keeps the person's words, attachment paths and original request time, not a
@@ -171,15 +172,61 @@ worker; a failed submission keeps the typed draft.
 
 Every feed save holds the permanent owner-only regular `<project>/inbox/feed.lock`, rereads the
 latest feed, and keeps receipt-bound replies saved by other request writers. Lock ordering is
-request then feed; saving never takes a request lock. Competing submitters or feed writers
-report a busy error after two seconds. An absent inbox is created only under an existing
-project root, without creating ancestors; a linked or non-directory inbox is refused. Saving
-does not remove the lock file. The inbox was already reserved by older project versions:
-copies exclude it, and ordinary deletion removes it with the other records. A root-level
-`feed.lock` remains the person's app content, including during copying and deletion. Stable
-lock identity is guaranteed during normal feed operations only;
-coordinating concurrent project deletion, recreation and copying with these identities remains
-the separate project-lifecycle change.
+project lifecycle reservation, request, then feed; saving never takes a request lock. A live
+reply takes its in-memory feed mutex before those locks. Compound operations pass their
+existing reservation into feed reads and saves rather than acquiring it again. Competing
+submitters or feed writers report a busy error after two seconds. A linked or non-directory
+inbox is refused. Saving does not remove the lock file. Copies exclude the inbox, and deletion
+removes its payload while retaining the project reservation described below. A root-level
+`feed.lock` remains the person's app content, including during copying and deletion.
+
+## Project creation, copying and deletion
+
+New projects have a random 128-bit hexadecimal `generation` in version-8 `craft.json`. A copy
+gets its own generation and publishes its manifest only after copying app, reference and
+capture payloads. Activation of the separate reservation record follows the manifest write.
+An interrupted copy without a manifest remains an unpublished `preparing` reservation; a
+later creator refuses to take over those partial files. If publication stops after writing
+the manifest but before activation, the project remains readable and can be deleted, but
+normal writes are refused.
+
+The OS lock is the permanent regular `inbox/project.lock`; the lifecycle JSON is a separate
+file so Windows readers never reopen locked data to read its contents. Creation, copying,
+manifest mutations and deletion hold the lock exclusively. Short feed, inbox, note, activity,
+transcript and attachment operations hold it shared. Normal acquisition is bounded by two
+seconds. A question waiter also checks its cancellation and actual deadline while blocked
+by an exclusive project operation. If it cannot acquire the reservation to withdraw the
+question, it returns an explicit error without handing out an answer or changing the request.
+An already accepted answer holds a shared reservation, so the waiter can still reach its
+request lock and let that acceptance finish before withdrawing.
+
+Deletion first marks the original generation terminal, then cleans owned payloads, and
+removes `craft.json` after successful cleanup. A cleanup error keeps the manifest readable;
+only deletion of that same incarnation may continue. Successful deletion deliberately leaves
+the small `inbox/project.lock` and `inbox/project-lifecycle.json` shell. Recreating in that
+folder reuses the same lock inode only after validating a terminal record, absence of the
+old manifest and owned payloads, and no extra inbox entries. Unknown inboxes and unfinished
+creations are not empty destinations. Personal app files, including an existing root
+`feed.lock`, are preserved; reusing a folder containing them still requires choosing Edit
+or Start from. No reservation in the parent folder or a per-user global namespace is needed.
+
+A Workspace retains its original directory handle as well as its generation. Loaded feeds,
+inboxes, activity writers, usage clocks, queued notes and API conversations carry that
+original identity; saving does not reopen the path to claim whichever project is there now.
+Local MCP commands and notes hooks also carry the expected generation, so a command prepared
+by an old run cannot attach to a cooperating replacement created before the command starts.
+Legacy manifests keep `generation = None` on ordinary saves. Their held directory identity
+and original creation time remain bound; a new creation always has a new generation.
+Read/display paths validate the same identity before and after reading and create no
+reservation metadata, including in a legacy folder that can only be read.
+
+This coordinates processes implementing this protocol on filesystems that support these OS
+locks. A process without access to the shared reservation fails rather than choosing another
+lock. It does not make arbitrary external renames or file edits atomic, stop an older Craft
+binary or an external builder from writing, or provide a crash-atomic filesystem transaction.
+Investigation and target-tool I/O, whole-build ownership and attaching to another process's
+running build remain separate concerns; the latter are tracked in
+[PR #1972](https://github.com/storytold/craft-anything/pull/1972).
 
 ## Newer files
 

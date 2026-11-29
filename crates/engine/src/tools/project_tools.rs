@@ -212,7 +212,7 @@ pub struct UsageResetParams {
 fn project_usage_reset(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: UsageResetParams = parse_params(params)?;
     let ws = open(&p.project)?;
-    let aside = ProjectUsage::reset(&ws.root)?;
+    let aside = ProjectUsage::reset_project(ws.identity()?)?;
     Ok(ToolOutput::Value(json!({"project": ws.root.display().to_string(), "set_aside": aside.display().to_string(), "usage": ws.usage().known()})))
 }
 
@@ -626,7 +626,7 @@ fn project_show(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
 fn project_inbox_answer(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: AnswerParams = parse_params(params)?;
     let ws = open(&p.project)?;
-    let inbox = Inbox::new(ws.inbox_dir());
+    let inbox = Inbox::for_project(&ws, ws.inbox_dir());
     let answer = Answer { choice: p.choice, text: p.text, allow: p.allow, always: p.always };
     let shown = match answer.allow {
         Some(true) if answer.always => "Always allowed".to_string(),

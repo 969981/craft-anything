@@ -193,6 +193,13 @@ pub struct LoadedFeed {
     items: Vec<FeedItem>,
     not_loaded: Option<ToolError>,
     damaged: Option<Vec<u8>>,
+    identity: Option<crate::workspace::ProjectIdentity>,
+}
+
+impl LoadedFeed {
+    pub fn identity(&self) -> Result<&crate::workspace::ProjectIdentity, ToolError> {
+        self.identity.as_ref().ok_or_else(crate::workspace::lifecycle::changed)
+    }
 }
 
 impl Deref for LoadedFeed {
@@ -260,9 +267,15 @@ pub fn for_display(ws: &Workspace) -> Vec<FeedItem> {
 /// Read the same delivery projection with client-specific display wording. CLI and MCP use
 /// the English default; the UI translates these notices without changing stored feed data.
 pub fn for_display_with(ws: &Workspace, notice: impl FnMut(DeliveryNotice<'_>) -> String) -> Vec<FeedItem> {
+    if let Err(error) = ws.identity().and_then(|identity| identity.check_read(&ws.root)) {
+        return blocked_read(ws, error).items;
+    }
     let mut items = load(ws);
     project_deliveries_with(&ws.root, &mut items, notice);
-    items
+    match ws.identity().and_then(|identity| identity.check_read(&ws.root)) {
+        Ok(()) => items,
+        Err(error) => blocked_read(ws, error).items,
+    }
 }
 
 /// Transient delivery wording, kept separate from the person's question and reply so clients
@@ -340,6 +353,38 @@ pub fn project_deliveries_with(root: &Path, items: &mut Vec<FeedItem>, mut notic
 /// Load a conversation for later edits. A read failure stays read-only until the project is
 /// loaded again. Readable damaged bytes are retained for the required backup before saving.
 pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
+    if let Err(error) = ws.identity().and_then(|identity| identity.check_read(&ws.root)) {
+        return blocked_read(ws, error);
+    }
+    let loaded = read_feed(ws);
+    match ws.identity().and_then(|identity| identity.check_read(&ws.root)) {
+        Ok(()) => loaded,
+        Err(error) => blocked_read(ws, error),
+    }
+}
+
+fn blocked_read(ws: &Workspace, error: ToolError) -> LoadedFeed {
+    LoadedFeed {
+        items: vec![
+            FeedItem::User(UserItem::new(ws.manifest.request.clone(), Vec::new())),
+            FeedItem::Error { message: error.message.clone(), remediation: error.remediation.clone(), log: None },
+        ],
+        not_loaded: Some(error),
+        damaged: None,
+        identity: ws.identity().ok().cloned(),
+    }
+}
+
+/// Load while an answer or another compound operation already owns the lifecycle reservation.
+pub fn load_for_write_reserved(ws: &Workspace, guard: &crate::workspace::ProjectGuard) -> LoadedFeed {
+    match ws.identity().and_then(|identity| guard.check(identity)) {
+        Ok(()) => read_feed(ws),
+        Err(error) => blocked_read(ws, error),
+    }
+}
+
+fn read_feed(ws: &Workspace) -> LoadedFeed {
+    let identity = ws.identity().ok().cloned();
     let loaded = read_previous(&ws.root.join(FEED_FILE)).and_then(|previous| match previous {
         None => Ok((history(ws), None)),
         Some(bytes) => match decode(&bytes)? {
@@ -375,7 +420,7 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
                     log: None,
                 },
             );
-            return LoadedFeed { items, not_loaded: Some(error), damaged: None };
+            return LoadedFeed { items, not_loaded: Some(error), damaged: None, identity };
         }
     };
     // Nothing is streaming any more after a restart.
@@ -390,7 +435,7 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
         answer: None,
         submission: None,
     }));
-    LoadedFeed { items: feed, not_loaded: None, damaged }
+    LoadedFeed { items: feed, not_loaded: None, damaged, identity }
 }
 
 /// A feed rebuilt from what a project saved: the request, the checks, the agent's last words,
@@ -419,9 +464,22 @@ fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result
     if let Some(error) = &feed.not_loaded {
         return Err(error.clone());
     }
-    if !root.is_dir() {
-        return Err(ToolError::new(ErrorCode::FileError, "The project's folder isn't available, so its conversation wasn't saved."));
+    feed.identity()?.check_directory(root)?;
+    let guard = feed.identity()?.reserve()?;
+    save_reserved_with_limit(root, feed, max_bytes, &guard)
+}
+
+/// Persist under the caller's lifecycle reservation without acquiring it again.
+pub fn save_reserved(root: &Path, feed: &mut LoadedFeed, guard: &crate::workspace::ProjectGuard) -> Result<(), ToolError> {
+    save_reserved_with_limit(root, feed, MAX_FEED_BYTES, guard)
+}
+
+fn save_reserved_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64, project: &crate::workspace::ProjectGuard) -> Result<(), ToolError> {
+    if let Some(error) = &feed.not_loaded {
+        return Err(error.clone());
     }
+    feed.identity()?.check_directory(root)?;
+    project.check(feed.identity()?)?;
     // This stable file is never removed by saving. A submitter already owns its request lock;
     // nothing inside this guard may acquire a request lock (request → feed, never the reverse).
     let _guard = lock_feed(root)?;
@@ -521,23 +579,30 @@ fn keep_damaged(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), ToolError>
 /// question, taken before it was answered: one the saved conversation doesn't have yet (posted
 /// from outside a run) is added with its answer, rather than lost once it stops waiting (#176).
 pub fn record_answer(ws: &Workspace, request: &Request, shown: &str) -> Result<(), ToolError> {
-    let mut feed = load_for_write(ws);
+    let guard = ws.reserve()?;
+    let mut feed = load_for_write_reserved(ws, &guard);
     if !feed.iter().any(|i| matches!(i, FeedItem::Ask { request: r, .. } if r.id == request.id)) {
         feed.push(FeedItem::Ask { request: request.clone(), answer: None, submission: None });
     }
     answered(&mut feed, &request.id, shown);
-    save(&ws.root, &mut feed)
+    save_reserved(&ws.root, &mut feed, &guard)
 }
 
 /// Persist the exact reply while the inbox owns its request lock. Failure is returned before
 /// answer publication, so the waiting agent cannot consume words that were never saved.
-pub(crate) fn record_submission(ws: &Workspace, request: &Request, shown: &str, submission: &str) -> Result<(), ToolError> {
-    let mut feed = load_for_write(ws);
+pub(crate) fn record_submission(
+    ws: &Workspace,
+    request: &Request,
+    shown: &str,
+    submission: &str,
+    guard: &crate::workspace::ProjectGuard,
+) -> Result<(), ToolError> {
+    let mut feed = load_for_write_reserved(ws, guard);
     if !feed.iter().any(|item| matches!(item, FeedItem::Ask { request: current, .. } if current.id == request.id)) {
         feed.push(FeedItem::Ask { request: request.clone(), answer: None, submission: None });
     }
     submitted(&mut feed, &request.id, shown, submission);
-    save(&ws.root, &mut feed)
+    save_reserved(&ws.root, &mut feed, guard)
 }
 
 fn lock_feed(root: &Path) -> Result<std::fs::File, ToolError> {
@@ -613,7 +678,10 @@ mod tests {
 
     // Existing format fixtures seed a writable value directly. Production writers retain load state.
     fn save(root: &Path, items: &[FeedItem]) -> Result<(), ToolError> {
-        super::save(root, &mut LoadedFeed { items: items.to_vec(), not_loaded: None, damaged: None })
+        super::save(
+            root,
+            &mut LoadedFeed { items: items.to_vec(), not_loaded: None, damaged: None, identity: Some(Workspace::open(root)?.identity()?.clone()) },
+        )
     }
 
     #[test]
@@ -624,8 +692,8 @@ mod tests {
         let id = inbox.post(RequestKind::Question, "Which colour?", "", Vec::new(), true, None).unwrap();
         let answer = |text: &str| crate::inbox::Answer { text: Some(text.into()), ..Default::default() };
         let stage_saved = |text: &str| {
-            inbox.answer_with(&id, &answer(text), text, |request, submission| {
-                record_submission(&ws, request, text, submission)?;
+            inbox.answer_with(&id, &answer(text), text, |request, submission, guard| {
+                record_submission(&ws, request, text, submission, guard.unwrap())?;
                 Err(ToolError::invalid("Publication was interrupted."))
             })
         };
@@ -634,7 +702,7 @@ mod tests {
         assert!(stage_saved("Green").is_err());
         let saved_reply = load(&ws).into_iter().find(|item| matches!(item, FeedItem::Ask { request, .. } if request.id == id)).unwrap();
         assert!(matches!(&saved_reply, FeedItem::Ask { answer: Some(shown), .. } if shown == "Green"));
-        assert!(inbox.answer_with(&id, &answer("Red"), "Red", |_, _| Err(ToolError::invalid("The new reply could not be saved."))).is_err());
+        assert!(inbox.answer_with(&id, &answer("Red"), "Red", |_, _, _| Err(ToolError::invalid("The new reply could not be saved."))).is_err());
 
         let event = FeedItem::Agent { text: "The run continued while the retry was pending.".into(), streaming: false };
         live.push(event.clone());
@@ -664,8 +732,8 @@ mod tests {
         let answer = crate::inbox::Answer { text: Some(shown.into()), ..Default::default() };
         assert!(
             inbox
-                .answer_with(&id, &answer, shown, |request, submission| {
-                    record_submission(&ws, request, shown, submission)?;
+                .answer_with(&id, &answer, shown, |request, submission, guard| {
+                    record_submission(&ws, request, shown, submission, guard.unwrap())?;
                     Err(ToolError::invalid("Publication was interrupted."))
                 })
                 .is_err()
@@ -709,6 +777,7 @@ mod tests {
         let mut loaded = load_for_write(&ws);
         loaded.push(FeedItem::Paused);
         let before = loaded.items.clone();
+        std::fs::remove_dir_all(ws.inbox_dir()).unwrap();
         std::fs::write(ws.inbox_dir(), b"An unexpected record").unwrap();
         assert!(super::save(&ws.root, &mut loaded).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);

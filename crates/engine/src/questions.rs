@@ -77,6 +77,7 @@ pub fn mark_untold(ws: &Workspace, these: &[AskedQuestion]) -> Result<(), ToolEr
 
 fn set_told(ws: &Workspace, these: &[AskedQuestion], told: bool) -> Result<(), ToolError> {
     let _alone = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _project = ws.reserve()?;
     let mut items = load(ws);
     let mut changed = false;
     for item in items.iter_mut().filter(|q| these.iter().any(|t| t.at_ms == q.at_ms && t.question == q.question)) {
@@ -95,7 +96,14 @@ struct File {
 
 /// A project's questions, oldest first; none when there are none or the file can't be read.
 pub fn load(ws: &Workspace) -> Vec<AskedQuestion> {
+    let Ok(identity) = ws.identity() else { return Vec::new() };
+    if identity.check_read(&ws.root).is_err() {
+        return Vec::new();
+    }
     let Ok(bytes) = std::fs::read(ws.root.join(QUESTIONS_FILE)) else { return Vec::new() };
+    if identity.check_read(&ws.root).is_err() {
+        return Vec::new();
+    }
     match serde_json::from_slice::<File>(&bytes) {
         Ok(f) => f.items,
         Err(e) => {
@@ -108,6 +116,7 @@ pub fn load(ws: &Workspace) -> Vec<AskedQuestion> {
 /// Keep one more.
 pub fn add(ws: &Workspace, asked: AskedQuestion) -> Result<(), ToolError> {
     let _alone = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _project = ws.reserve()?;
     let mut items = load(ws);
     items.push(asked);
     let extra = items.len().saturating_sub(KEPT);

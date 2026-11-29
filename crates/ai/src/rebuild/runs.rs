@@ -103,14 +103,14 @@ impl RunSet {
             out.extend(run.poll().into_iter().map(|e| (root.clone(), e)));
         }
         while self.active() < self.limit {
-            let Some((ws, opts)) = self.queue.pop_front() else { break };
+            let Some((mut ws, opts)) = self.queue.pop_front() else { break };
             // The project as it is now (its Builder may have been changed while it waited), the copy
             // `RebuildRun::start` reads too.
-            let ws = Workspace::open(&ws.root).unwrap_or(ws);
+            let refreshed = ws.reload();
             let root = ws.root.clone();
             let mut keep = ws.clone();
             let saved = queued_request::QueuedRequest::from_options(&opts);
-            let started = queued_request::validate(&ws).and_then(|()| (self.starter)(hub, ws, opts));
+            let started = refreshed.and_then(|()| queued_request::validate(&ws)).and_then(|()| (self.starter)(hub, ws, opts));
             match started {
                 Ok(run) => {
                     queued_request::finished(&keep, saved.as_ref());
@@ -305,6 +305,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a = Workspace::create(d.path(), "A", "A game", TargetRef::None).unwrap();
         let b = Workspace::create(d.path(), "B", "A game", TargetRef::None).unwrap();
+        std::fs::remove_dir_all(b.inbox_dir()).unwrap();
         std::fs::write(b.inbox_dir(), b"not a folder").unwrap();
         let hub = hub();
         let mut set = RunSet::new(1).with_starter(StandIns::new().starter());
@@ -537,6 +538,32 @@ mod tests {
         assert!(events.contains(&(b.root.clone(), RunEvent::Finished { ok: false, message: "No coding agent.".into(), paused: false })), "{events:?}");
         assert!(!set.any_busy());
         assert_eq!(Workspace::open(&b.root).unwrap().manifest.status, Status::NeedsYou);
+    }
+
+    #[test]
+    fn a_queued_old_request_cannot_start_in_a_recreated_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let running = Workspace::create(directory.path(), "Running", "Hold the slot", TargetRef::None).unwrap();
+        let queued = Workspace::create(directory.path(), "Queued", "Original project", TargetRef::None).unwrap();
+        let fake = StandIns::new();
+        let hub = hub();
+        let mut set = RunSet::new(1).with_starter(fake.starter());
+        set.start(&hub, running.clone(), RunOptions::default()).unwrap();
+        assert_eq!(
+            set.start(&hub, queued.clone(), RunOptions { message: Some("Old follow-up".into()), ..Default::default() }).unwrap(),
+            Started::Queued { position: 1 }
+        );
+        queued.clone().delete().unwrap();
+        let replacement = Workspace::create_at(&queued.root, "Replacement", "New project", TargetRef::None, None).unwrap();
+        let manifest = std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+        fake.finish(&running.root);
+        let events = set.poll(&hub);
+        assert_eq!(fake.started(), [running.root], "the old queued task must not reach a starter with a replacement's identity");
+        assert!(events.iter().any(
+            |(root, event)| root == &queued.root && matches!(event, RunEvent::Finished { ok: false, message, .. } if message.contains("deleted, replaced"))
+        ));
+        assert_eq!(set.position(&queued.root), None);
+        assert_eq!(std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
     }
 
     #[test]

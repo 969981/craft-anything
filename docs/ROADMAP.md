@@ -3308,6 +3308,13 @@ Owner: open · Status: in progress
       integer text keeps integer formatting. The quoted text is coerced to an INTEGER or REAL
       before affinity, and TEXT's REAL value uses SQLite's REAL text form.
       — claimed: AlexJoaquimPereira, branch bugfix/r3.12-sqlite-signed-quoted
+- [x] Coerce a signed quoted SQLite default the way SQLite's unary minus does: read the longest
+      number at the start of the quoted text, or 0 when it starts with none, negate that, and
+      then read it with the column's affinity. `DEFAULT -'12abc'` is -12, `DEFAULT -'abc'`,
+      `DEFAULT -'inf'` and `DEFAULT -''` are 0, and `DEFAULT -'1e3x'` is -1000 (`'-1000'` in
+      TEXT, where an older row keeps SQLite's INTEGER spelling, not the '-1000.0' a row inserted
+      after the ALTER gets). A prefix that overflows to infinity stays unsupported outside TEXT.
+      — claimed: Chr0mium24, branch bugfix/r3.12-coerce-signed-quoted-default-strings-like-sql
 - [x] Whole numbers in SQLite REAL columns read as REAL: SQLite stores a REAL with no fractional
       part as an integer and turns it back into a REAL when it reads the column, so a REAL, FLOAT
       or DOUBLE column holding 1.0 shows 1.0 instead of 1.

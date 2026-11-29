@@ -7,6 +7,7 @@
 //! holding it never freezes a frame; the last snapshot ([`SessionView`]) is shown meanwhile.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod activity_box;
 pub mod approvals;
 pub mod builders;
 pub mod chat;
@@ -46,9 +47,9 @@ pub mod usage;
 pub mod widgets;
 pub mod workbench;
 
-use craft_anything_ai::{AgentEvent, AiHub, BackendConfig, Conversation, Detected};
+use craft_anything_ai::{AgentEvent, AiHub, BackendConfig, BackendEntry, BackendOptions, Conversation, Detected};
 use craft_anything_engine::evidence::{ErrorCode, Evidence, ToolError, Unknown};
-use craft_anything_engine::tools::site_sign_in::SIGN_IN_TOOL;
+use craft_anything_engine::tools::site_sign_in::{self, SIGN_IN_TOOL, SIGN_OUT_TOOL};
 use craft_anything_engine::{CallOptions, Caller, Consent, Engine, Mode, Settings, TargetKind, ToolOutput, clean_room};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -125,6 +126,7 @@ pub const USED_ICONS: &[&str] = &[
     "user",
     "wand-sparkles",
     "workflow",
+    "wrap-text",
     "wrench",
     "x",
     "zap",
@@ -145,6 +147,17 @@ pub enum Route {
     Silent,
 }
 
+/// A complete Settings view, numbered when its worker starts reading the hub.
+/// Saves and refreshes share this ordering, so a late result cannot restore older values.
+pub struct BackendSnapshot {
+    read: u64,
+    backends: Vec<BackendConfig>,
+    builder: Option<String>,
+    extractor: Option<String>,
+    options: std::collections::BTreeMap<String, craft_anything_ai::BackendOptions>,
+    replaced: std::collections::BTreeMap<String, String>,
+}
+
 /// What a worker hands back to the UI thread.
 pub enum Done {
     Tool {
@@ -152,25 +165,20 @@ pub enum Done {
         params: Value,
         route: Route,
         result: Result<ToolOutput, ToolError>,
+        detach_workspace: bool,
+        /// Detaching a build workspace closed the only open target before a chat overview tool ran.
+        detached_no_target: bool,
     },
     Opened {
         path: PathBuf,
         result: Result<Value, ToolError>,
+        detach_workspace: bool,
     },
     /// What a scan found, and why an expected coding agent may be missing.
     Detected(Vec<Detected>, Vec<craft_anything_ai::detect::DetectHint>),
     AgentConnection(String, Result<String, String>),
-    /// The configured backends, the ones chosen to build with and to extract with, and each one's
-    /// options. The first field is when the snapshot was read (see [`backends`]).
-    Backends(
-        u64,
-        Vec<BackendConfig>,
-        Option<String>,
-        Option<String>,
-        std::collections::BTreeMap<String, craft_anything_ai::BackendOptions>,
-        /// `AiHub::replaced_programs`: saved programs that are gone, and what runs instead.
-        std::collections::BTreeMap<String, String>,
-    ),
+    /// The configured backends, selected roles, options, and replaced programs (see [`backends`]).
+    Backends(BackendSnapshot),
     /// The models a service or server lists for the endpoint form or a key card (see
     /// `model_pick`); `seq` says which request it answers.
     ModelsListed {
@@ -183,10 +191,10 @@ pub enum Done {
         seq: u64,
         result: Result<craft_anything_ai::TestReport, ToolError>,
     },
-    /// The ComfyUI server answered the check in Settings → Builds (or didn't), in words.
+    /// The ComfyUI server answered the check in Settings → Builds (or didn't).
     ComfyTested {
         seq: u64,
-        result: Result<String, ToolError>,
+        result: Result<craft_anything_engines::assets::comfyui::ComfyStatus, ToolError>,
     },
     /// A saved AI answered a tiny request (or didn't).
     BackendTested {
@@ -200,7 +208,8 @@ pub enum Done {
     },
     AgentModelChoices {
         request: u64,
-        context: craft_anything_ai::ModelContext,
+        // Boxed: a model context is far larger than the other variants (clippy::large_enum_variant on Windows).
+        context: Box<craft_anything_ai::ModelContext>,
         result: Result<Vec<craft_anything_ai::AgentModel>, ToolError>,
     },
     ModelTuning {
@@ -210,12 +219,10 @@ pub enum Done {
     },
     ModelChanged {
         name: String,
-        model: String,
-        result: Result<craft_anything_ai::BackendOptions, ToolError>,
+        result: Result<BackendSnapshot, ToolError>,
     },
     ModelOptionsSaved {
-        params: craft_anything_ai::model_options::SetModelOptions,
-        result: Result<(), ToolError>,
+        result: Result<BackendSnapshot, ToolError>,
     },
     Picked {
         pick: Pick,
@@ -289,6 +296,9 @@ pub enum Done {
         /// address. A list of models to choose from belongs to this address, not to whatever the
         /// form shows when the answer arrives.
         address: String,
+        /// The remote command submitted with the add, trimmed; `None` when it carried none. A
+        /// draft edited while the SSH check runs is newer than this and must not be cleared.
+        submitted_command: Option<String>,
     },
     /// The projects folder was listed.
     Projects(Vec<craft_anything_engine::workspace::Workspace>),
@@ -403,8 +413,12 @@ pub struct ModelTuningDraft {
 impl ModelTuningDraft {
     /// Drop an override the selected model does not advertise before presenting its controls.
     pub fn set_choices(&mut self, choices: craft_anything_ai::model_options::ModelTuning) {
-        self.context = self.context.filter(|value| choices.context.iter().any(|choice| choice.value == *value));
         self.choices = Some(choices);
+        self.restore_context(self.context);
+    }
+
+    fn restore_context(&mut self, context: Option<craft_anything_ai::config::CliContext>) {
+        self.context = context.filter(|value| self.choices.as_ref().is_none_or(|choices| choices.context.iter().any(|choice| choice.value == *value)));
     }
 
     pub fn params(&self) -> craft_anything_ai::model_options::SetModelOptions {
@@ -498,8 +512,12 @@ pub struct CraftApp {
     #[cfg(target_os = "macos")]
     pub menu_bar: Option<menu::MenuBar>,
     pub view: SessionView,
+    /// Root path of the project last snapshotted into `view` (to detect same-name project switches).
+    view_project_root: Option<PathBuf>,
     pub jobs: jobs::Jobs<Done>,
     pub conversation: Option<Box<dyn Conversation>>,
+    /// Whether `conversation` was started with workspace detachment (Beginner Ask vs workbench).
+    conversation_detaches: bool,
     pub backends: Vec<BackendConfig>,
     /// Each backend's options (an agent app's program and model), by name (Settings → AI).
     pub backend_options: std::collections::BTreeMap<String, craft_anything_ai::BackendOptions>,
@@ -511,6 +529,8 @@ pub struct CraftApp {
     pub agent_model_picker: Option<builders::AgentModelPicker>,
     model_request: u64,
     pub model_tuning: std::collections::BTreeMap<String, ModelTuningDraft>,
+    /// The current model/options save for each backend; an older completion cannot settle its controls.
+    model_save_jobs: std::collections::BTreeMap<String, u64>,
     /// The agent app whose program the file dialog is choosing.
     pub picking_program_for: Option<String>,
     /// Claude Code folders being typed in Settings → AI, by AI, until they're saved.
@@ -561,6 +581,8 @@ pub struct CraftApp {
     pub usage: std::collections::HashMap<PathBuf, usage::ProjectClock>,
     /// All AI use since the app opened: builds and chat.
     pub session_usage: craft_anything_engine::workspace::ProjectUsage,
+    /// What each project's latest run has used so far, shown beside Try again when it fails.
+    last_run: std::collections::HashMap<PathBuf, usage::RunTally>,
     /// The project shown on the Project screen.
     pub workspace: Option<craft_anything_engine::workspace::Workspace>,
     /// Every project in the projects folder, newest first.
@@ -569,6 +591,8 @@ pub struct CraftApp {
     pub preview: Option<String>,
     /// Questions asked about each project's build this session, and their answers (`just_ask`).
     pub asked: std::collections::HashMap<PathBuf, Vec<just_ask::Asked>>,
+    /// Builds whose activity has a window of its own ([`activity_box::windows`]).
+    pub activity_windows: Vec<activity_box::PoppedOut>,
     /// Every project's pinned builds, and whether they're running (read by `refresh_pins`).
     pub pins: Vec<pins::PinRow>,
     pub pinned_copy_bytes: Option<u64>,
@@ -577,12 +601,17 @@ pub struct CraftApp {
     open_url: Option<String>,
     /// The open project's screenshot thumbnails (dropped when another project opens).
     pub thumbs: std::collections::HashMap<PathBuf, project::Thumb>,
+    /// How tall each item of the open conversation was last drawn.
+    feed_heights: project::FeedHeights,
     /// Pictures of the attachments in the prompt boxes (`CraftApp::previews`).
     pub previews: std::collections::HashMap<PathBuf, project::Thumb>,
     /// The kinds of thing this app can make; a fork registers its own here.
     pub kinds: craft_anything_ai::rebuild::KindRegistry,
     /// Game engines on this computer (`None` until the first look finishes).
     pub game_engines: Option<craft_anything_engines::game::Inventory>,
+    /// Where Cargo builds, read from the session once, for finding the project's build by its
+    /// files ([`project::Facts`]).
+    pub cargo_env: craft_anything_engine::outputs::CargoEnv,
     /// Which asset providers have a key set up, by provider id (`None` until checked; the keys
     /// themselves never come into the app).
     pub asset_keys: Option<std::collections::BTreeMap<String, bool>>,
@@ -610,6 +639,11 @@ pub struct CraftApp {
     pub ghidra: engine_ui::GhidraFlow,
     /// When each toast appeared, in the same order (confirmations hide after a few seconds).
     toast_at: Vec<Instant>,
+    /// Whether a text field had keyboard focus as the last frame ended. egui lets go of focus on
+    /// Esc as a frame begins, before [`Self::shortcuts`] runs, so that frame can't ask (#2434).
+    text_was_focused: bool,
+    /// Distinguish repeated error occurrences without changing the persisted toast representation.
+    pub(crate) toast_error_revision: u64,
     settings_dirty: bool,
     /// When to write the settings to disk: a moment after the last change, so typing a path
     /// saves once, not once per letter.
@@ -620,8 +654,11 @@ pub struct CraftApp {
     pub creating: Option<u64>,
     /// A website sign-in window open from Make (one at a time; Start waits for it).
     pub signing_in: Option<u64>,
+    /// The site Make last asked about (its sign-in key) and whether a sign-in is saved for it:
+    /// read from disk once, not every frame, and read again after any job or chat tool ends.
+    sign_in_known: Option<(String, bool)>,
     /// Tools the UI started that wait for the person's consent, by the id on their card.
-    pending_consent: std::collections::HashMap<u64, (String, Value, Route)>,
+    pending_consent: std::collections::HashMap<u64, (String, Value, Route, bool)>,
     next_consent: u64,
     /// Projects whose build is waiting for the person's answer (a question or approval).
     pub asking: std::collections::HashSet<PathBuf>,
@@ -651,7 +688,10 @@ impl CraftApp {
     pub fn new(engine: Arc<Engine>, hub: Arc<AiHub>) -> Self {
         // Wait for the engine if it's busy: defaults here would show Clean room and no AI, and the
         // next settings change would save them over the person's own.
-        let settings = engine.session().settings.clone();
+        let (settings, cargo_env) = {
+            let session = engine.session();
+            (session.settings.clone(), session.cargo())
+        };
         i18n::set_language(&settings.language);
         let mut app = CraftApp {
             #[cfg(not(target_arch = "wasm32"))]
@@ -666,8 +706,10 @@ impl CraftApp {
             #[cfg(target_os = "macos")]
             menu_bar: None,
             view: SessionView::default(),
+            view_project_root: None,
             jobs: jobs::Jobs::default(),
             conversation: None,
+            conversation_detaches: false,
             backends: Vec::new(),
             backend_options: Default::default(),
             program_replaced: Default::default(),
@@ -675,6 +717,7 @@ impl CraftApp {
             agent_model_picker: None,
             model_request: 0,
             model_tuning: Default::default(),
+            model_save_jobs: Default::default(),
             picking_program_for: None,
             folder_inputs: Default::default(),
             builder: None,
@@ -701,18 +744,22 @@ impl CraftApp {
             start_after_pictures: None,
             usage: Default::default(),
             session_usage: Default::default(),
+            last_run: Default::default(),
             workspace: None,
             projects: Vec::new(),
             preview: None,
             pins: Vec::new(),
             pinned_copy_bytes: None,
             asked: Default::default(),
+            activity_windows: Vec::new(),
             pins_read_at: None,
             open_url: None,
             thumbs: Default::default(),
+            feed_heights: Default::default(),
             previews: Default::default(),
             kinds: craft_anything_ai::rebuild::KindRegistry::built_in(),
             game_engines: None,
+            cargo_env,
             asset_keys: None,
             backend_keys: None,
             backend_keys_request: 0,
@@ -724,11 +771,14 @@ impl CraftApp {
             engine_flow: Default::default(),
             ghidra: Default::default(),
             toast_at: Vec::new(),
+            text_was_focused: false,
+            toast_error_revision: 0,
             settings_dirty: false,
             save_due: None,
             saving: None,
             creating: None,
             signing_in: None,
+            sign_in_known: None,
             chat_jobs: Vec::new(),
             asking: Default::default(),
             pausing: Default::default(),
@@ -803,8 +853,9 @@ impl CraftApp {
         }
         self.state.unsent = p.unsent.into_iter().map(|(root, text)| (root, (text, Vec::new()))).collect();
         // Back to the project that was open, with its conversation, if it's still there.
+        // Restoring `last_project` must not silently re-add an unlisted folder to `project_folders` (#2340).
         if let Some(ws) = p.last_project.and_then(|root| craft_anything_engine::workspace::Workspace::open(&root).ok()) {
-            self.open_workspace(ws);
+            self.open_workspace_mode(ws, false);
         }
     }
 
@@ -862,6 +913,9 @@ impl CraftApp {
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
         const KEPT: usize = 4;
         let text = text.into();
+        if error {
+            self.toast_error_revision = self.toast_error_revision.wrapping_add(1);
+        }
         // The same message again moves to the front instead of stacking up.
         if let Some(i) = self.state.toasts.iter().position(|(t, _)| *t == text) {
             self.state.toasts.remove(i);
@@ -996,15 +1050,16 @@ impl CraftApp {
                 bytes: t.target.bytes.clone(),
             })
             .collect();
+        let project_root = s.project.as_ref().map(|p| p.root.clone());
+        let ledger_changed = self.view_dirty
+            || self.view.ledger_len != s.ledger_len()
+            || self.view.ledger.first().map(|e| &e.id) != s.ledger().next().map(|e| &e.id)
+            || self.view_project_root != project_root;
         let view = SessionView {
             targets,
             active: s.active_id().cloned(),
             clean_room: s.clean_room(),
-            ledger: if self.view_dirty || self.view.ledger_len != s.ledger_len() {
-                s.ledger().take(LEDGER_VIEW_CAP).cloned().collect()
-            } else {
-                std::mem::take(&mut self.view.ledger)
-            },
+            ledger: if ledger_changed { s.ledger().take(LEDGER_VIEW_CAP).cloned().collect() } else { std::mem::take(&mut self.view.ledger) },
             ledger_len: s.ledger_len(),
             unknowns: s.unknowns().take(500).cloned().collect(),
             findings: craft_anything_engine::tools::investigation_tools::cached(&s).findings,
@@ -1013,6 +1068,7 @@ impl CraftApp {
         };
         drop(s);
         self.view = view;
+        self.view_project_root = project_root;
         self.view_dirty = false;
         self.last_view = Some(Instant::now());
         self.resolve_chat_evidence();
@@ -1052,6 +1108,13 @@ impl CraftApp {
 
     /// Run a tool on a worker; the result goes to `route`.
     pub fn run_tool(&mut self, tool: &str, params: Value, route: Route, consent: Consent) {
+        let detach_workspace = matches!(route, Route::Chat { .. });
+        self.run_tool_with(tool, params, route, consent, detach_workspace);
+    }
+
+    /// As [`CraftApp::run_tool`], letting the caller decide whether to detach any attached build
+    /// workspace's `investigation.cany` before running the tool (#2341).
+    pub(crate) fn run_tool_with(&mut self, tool: &str, params: Value, route: Route, consent: Consent, detach_workspace: bool) {
         let Some(spec) = self.engine.registry().get(tool).copied() else {
             self.log(true, format!("No tool named {tool}"));
             return;
@@ -1075,10 +1138,24 @@ impl CraftApp {
         self.log(false, format!("Running {id}"));
         let chat = matches!(route, Route::Chat { .. });
         let job = self.jobs.spawn(title, true, move |j| {
+            let detached_no_target = if detach_workspace {
+                let mut s = engine.session();
+                s.detach_workspace_investigation()
+                    && s.active_id().is_none()
+                    && chat
+                    && params.get("path").is_none()
+                    && params.get("target_id").is_none()
+                    && matches!(id.as_str(), "core_target_triage" | "core_overview_show" | "native_overview")
+            } else {
+                false
+            };
+            if detached_no_target {
+                return Ok(Done::Tool { tool: id, params, route, result: Ok(ToolOutput::Value(Value::Null)), detach_workspace, detached_no_target: true });
+            }
             let progress = j.reporter();
             let opts = CallOptions::new(Caller::Ui).with_consent(consent).with_cancel(j.cancel.clone()).with_progress(&progress);
             let result = engine.call(&id, params.clone(), opts);
-            Ok(Done::Tool { tool: id, params, route, result })
+            Ok(Done::Tool { tool: id, params, route, result, detach_workspace, detached_no_target: false })
         });
         if chat {
             self.chat_jobs.push(job);
@@ -1089,9 +1166,23 @@ impl CraftApp {
     /// as `Done::Acted` and is shown by `acted`. A click is the person's consent. The job's id lets
     /// a screen ignore an answer that a newer request has replaced.
     pub fn act(&mut self, tool: &'static str, params: Value, title: String) -> u64 {
+        self.act_with(tool, params, title, false)
+    }
+
+    /// As [`CraftApp::act`], but first detaches any build workspace's `investigation.cany` from
+    /// the shared session so "Just look inside" actions (such as Game files) never write evidence
+    /// or journal entries into a previously built project (#2341).
+    pub(crate) fn act_detached(&mut self, tool: &'static str, params: Value, title: String) -> u64 {
+        self.act_with(tool, params, title, true)
+    }
+
+    pub(crate) fn act_with(&mut self, tool: &'static str, params: Value, title: String, detach_workspace: bool) -> u64 {
         let engine = self.engine.clone();
         let scope = params.clone();
         self.jobs.spawn(title, false, move |j| {
+            if detach_workspace {
+                engine.session().detach_workspace_investigation();
+            }
             let progress = j.reporter();
             let opts = CallOptions::new(Caller::Ui).with_consent(Consent::Granted).with_cancel(j.cancel.clone()).with_progress(&progress);
             let result = engine.call(tool, params, opts).map(|o| o.to_json().get("result").cloned().unwrap_or(Value::Null));
@@ -1108,6 +1199,26 @@ impl CraftApp {
         }
     }
 
+    /// Forget the sign-in saved for a website (`web_site_sign_out`), so studies of it start signed
+    /// out again. Not while a sign-in window is open or a new project is being made, as for signing in.
+    pub fn forget_site_sign_in(&mut self, url: &str) {
+        if self.signing_in.is_none() && self.creating.is_none() {
+            self.act(SIGN_OUT_TOOL, json!({ "url": url }), tr("Forget a website sign-in"));
+        }
+    }
+
+    /// Whether a sign-in is saved for `url`'s site. False too when it can't be read just now (a
+    /// tool holds the session): asked again next frame rather than waiting on the lock.
+    pub fn sign_in_saved(&mut self, url: &str) -> bool {
+        let Ok(key) = site_sign_in::site_key(url) else { return false };
+        if let Some((_, saved)) = self.sign_in_known.as_ref().filter(|(known, _)| *known == key) {
+            return *saved;
+        }
+        let Some(saved) = self.engine.try_session().map(|s| site_sign_in::saved(&s, &key).is_some()) else { return false };
+        self.sign_in_known = Some((key, saved));
+        saved
+    }
+
     fn acted(&mut self, job: u64, tool: &str, params: &Value, result: Result<Value, ToolError>) {
         match (tool, result) {
             ("project_preview", Ok(v)) => {
@@ -1120,6 +1231,7 @@ impl CraftApp {
             ("project_play", Ok(_)) => self.toast(tr("Starting… it opens in its own window."), false),
             ("project_play", Err(e)) => self.toast(format!("{} {}", tr("Couldn't start it."), e.for_people()), true),
             ("project_assets_budget" | "project_assets_allow", Ok(_)) => self.assets_changed(),
+            (craft_anything_engine::tools::project_tools::USAGE_RESET_TOOL, r) => self.usage_reset(r),
             ("rebuild_question_ask", r) => self.question_done(r),
             ("project_build_finish", Ok(v)) => {
                 if let Some(ws) = self.workspace.as_mut().filter(|w| v["project"].as_str().is_some_and(|p| w.root == std::path::Path::new(p))) {
@@ -1151,7 +1263,23 @@ impl CraftApp {
                 if let Some(s) = self.engine.try_session() {
                     self.settings.plugins = s.settings.plugins.clone();
                 }
+                // Only the form that was added: one edited meanwhile keeps the new entry.
+                if tool == "plugins_add" && self.state.plugin_form.params().as_ref() == Some(params) {
+                    self.state.plugin_form = Default::default();
+                }
                 self.toast(tr(if tool == "plugins_add" { "Plugin added. Read its tools to start using them." } else { "Plugin removed." }), false);
+            }
+            ("plugins_test", Ok(v)) => {
+                let tools: Vec<&str> = v["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let words = match tools.as_slice() {
+                    [] => tr("It answered, with no tools."),
+                    _ => i18n::trf("It answered with {n} tools: {names}.", &[("n", &tools.len().to_string()), ("names", &tools.join(", "))]),
+                };
+                self.toast(words, false);
+            }
+            ("plugins_test", Err(e)) => {
+                let why = tr("The plugin's test failed.");
+                self.toast(format!("{why} {}", e.for_people()), true);
             }
             ("plugins_refresh", Ok(v)) => {
                 let failed: Vec<String> = v["refreshed"]
@@ -1178,6 +1306,18 @@ impl CraftApp {
             }
             (SIGN_IN_TOOL, Err(e)) if !clean_room::is_refusal(&e) => {
                 let failed = tr("Couldn't sign in to the site.");
+                self.toast(format!("{}: {failed} {}", make::site_name(params), e.for_people()), true);
+            }
+            (SIGN_OUT_TOOL, Ok(v)) => {
+                let words = tr(if v["removed"].as_bool() == Some(true) {
+                    "Forgot the saved sign-in. Studies of this site start signed out again."
+                } else {
+                    "No sign-in was saved, so there was nothing to forget."
+                });
+                self.toast(format!("{}: {words}", make::site_name(params)), false);
+            }
+            (SIGN_OUT_TOOL, Err(e)) if !clean_room::is_refusal(&e) => {
+                let failed = tr("Couldn't forget the sign-in.");
                 self.toast(format!("{}: {failed} {}", make::site_name(params), e.for_people()), true);
             }
             ("project_open_folder", Err(e)) => self.toast(format!("{} {}", tr("Couldn't open the folder."), e.message), true),
@@ -1239,17 +1379,26 @@ impl CraftApp {
 
     /// Open a file or folder as the active target.
     pub fn open_path(&mut self, path: PathBuf) {
+        self.open_path_with(path, true);
+    }
+
+    /// As [`CraftApp::open_path`], letting the caller choose whether to detach any attached build
+    /// workspace's `investigation.cany` before opening the target (#2341).
+    pub(crate) fn open_path_with(&mut self, path: PathBuf, detach_workspace: bool) {
         let path = if path.is_absolute() { path } else { std::env::current_dir().map(|d| d.join(&path)).unwrap_or(path) };
         let engine = self.engine.clone();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         self.toast(i18n::trf("Opening {name}…", &[("name", &name)]), false);
         self.jobs.spawn(i18n::trf("Open {name}", &[("name", &name)]), true, move |j| {
+            if detach_workspace {
+                engine.session().detach_workspace_investigation();
+            }
             let params = json!({"path": path.to_string_lossy()});
             let result = engine.call("core_target_open", params, CallOptions::new(Caller::Ui).with_cancel(j.cancel.clone())).map(|o| match o {
                 ToolOutput::Value(v) => v,
                 ToolOutput::Evidence(e) => serde_json::to_value(*e).unwrap_or(Value::Null),
             });
-            Ok(Done::Opened { path, result })
+            Ok(Done::Opened { path, result, detach_workspace })
         });
     }
 
@@ -1294,15 +1443,23 @@ impl CraftApp {
     }
 
     pub fn first_look(&mut self, intro: &str, cta: bool) {
+        self.first_look_with(intro, cta, true);
+    }
+
+    /// Run the overview tool for chat, letting the caller decide whether to detach any attached
+    /// build workspace's `investigation.cany` first (#2341).
+    pub(crate) fn first_look_with(&mut self, intro: &str, cta: bool, detach_workspace: bool) {
         if let Some(tool) = self.first_look_tool() {
-            self.run_tool(tool, json!({}), Route::Chat { intro: intro.to_string(), cta }, Consent::NotAsked);
+            self.run_tool_with(tool, json!({}), Route::Chat { intro: intro.to_string(), cta }, Consent::NotAsked, detach_workspace);
         }
     }
 
     /// Load the current rail list if it hasn't been.
     pub fn ensure_rail_loaded(&mut self) {
         let kind = self.state.rail;
-        if kind == RailKind::Targets || self.view.active.is_none() {
+        // A stale snapshot (the session was busy) would pick the old target's tool; the
+        // workbench asks again each frame while the list is idle.
+        if kind == RailKind::Targets || self.view.active.is_none() || self.view_dirty {
             return;
         }
         if matches!(self.state.lists.get(&kind), None | Some(Fill::Idle)) {
@@ -1431,12 +1588,19 @@ impl CraftApp {
     }
 
     pub fn add_backend(&mut self, config: BackendConfig, key: Option<String>) {
+        self.add_backend_with_options(config, BackendOptions::default(), key);
+    }
+
+    /// Add a backend with options (an SSH agent's remote command), cancellable with its job.
+    pub fn add_backend_with_options(&mut self, config: BackendConfig, options: BackendOptions, key: Option<String>) {
         let hub = self.hub.clone();
         let name = config.name.clone();
         let choices = self.backend_choices;
-        self.jobs.spawn(i18n::trf("Connect {name}", &[("name", &name)]), true, move |_| {
-            let result = hub.add_backend(config, key);
-            Ok(Done::BackendAdded { name, result, choices, address: String::new() })
+        let submitted_command = options.command.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+        self.jobs.spawn(i18n::trf("Connect {name}", &[("name", &name)]), true, move |j| {
+            let entry = BackendEntry { config, options };
+            let result = hub.add_backend_with_until(entry, key, &j.cancel);
+            Ok(Done::BackendAdded { name, result, choices, address: String::new(), submitted_command })
         });
     }
 
@@ -1456,7 +1620,11 @@ impl CraftApp {
     }
 
     /// Send a question: to the AI when one is set up, otherwise answered by the built-in engines.
-    pub fn send(&mut self, text: &str) {
+    ///
+    /// `detach_workspace` is `true` for Beginner Ask ("Just look inside") so a fresh conversation
+    /// or no-AI first look detaches any attached build workspace's `investigation.cany`, and
+    /// `false` for the Experienced workbench console so it stays attached to the current project.
+    pub fn send(&mut self, text: &str, detach_workspace: bool) {
         let text = text.trim().to_string();
         if text.is_empty() {
             return;
@@ -1467,9 +1635,23 @@ impl CraftApp {
             // doesn't take over (and stop) the answer.
             self.backend_choices = self.backend_choices.wrapping_add(1);
         }
+        if self.conversation.is_some()
+            && self.conversation_detaches != detach_workspace
+            && let Some(mut c) = self.conversation.take()
+        {
+            c.stop();
+        }
         if self.state.backend.is_some() && self.conversation.is_none() {
-            match self.hub.start(self.state.backend.as_deref(), self.beginner()) {
-                Ok(c) => self.conversation = Some(c),
+            let started = if detach_workspace {
+                self.hub.start_detached(self.state.backend.as_deref(), self.beginner())
+            } else {
+                self.hub.start(self.state.backend.as_deref(), self.beginner())
+            };
+            match started {
+                Ok(c) => {
+                    self.conversation = Some(c);
+                    self.conversation_detaches = detach_workspace;
+                }
                 // The AI that was picked didn't start (it may be turned off), so the error is the
                 // answer; an AI is set up, so the built-in engines' "no AI brain" line would be wrong.
                 Err(e) => {
@@ -1495,7 +1677,7 @@ impl CraftApp {
             });
             return;
         }
-        self.first_look(&tr("There's no AI brain set up yet, so here's what the built-in engines found:"), true);
+        self.first_look_with(&tr("There's no AI brain set up yet, so here's what the built-in engines found:"), true, detach_workspace);
     }
 
     /// Stop the answer being worked on: the AI's, and tools working for the conversation. Builds,
@@ -1527,7 +1709,11 @@ impl CraftApp {
         for e in events {
             chat::apply_event(&mut self.state.chat, e.clone());
             match e {
-                AgentEvent::ToolFinished { .. } => self.view_dirty = true,
+                // A chat answer's tool may have saved or forgotten a sign-in, and no job ends for it.
+                AgentEvent::ToolFinished { .. } => {
+                    self.view_dirty = true;
+                    self.sign_in_known = None;
+                }
                 AgentEvent::TurnDone { backend, input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate } => {
                     self.view_dirty = true;
                     self.session_usage.tokens_incomplete |= tokens_unknown;
@@ -1562,8 +1748,8 @@ impl CraftApp {
         if let Some(rest) = call_id.strip_prefix("ui:") {
             // A tool the UI started: run it again with consent.
             let call = rest.parse().ok().and_then(|id| self.pending_consent.remove(&id));
-            if allow && let Some((tool, params, route)) = call {
-                self.run_tool(&tool, params, route, Consent::Granted);
+            if allow && let Some((tool, params, route, detach_workspace)) = call {
+                self.run_tool_with(&tool, params, route, Consent::Granted, detach_workspace);
             }
         } else if let Some(c) = self.conversation.as_mut() {
             c.answer_consent(call_id, allow);
@@ -1609,10 +1795,50 @@ impl CraftApp {
 
     // ---- results ----------------------------------------------------------------------------
 
+    /// Apply a whole hub read, keeping edits whose worker has not answered yet.
+    fn apply_backends(&mut self, snapshot: BackendSnapshot) -> bool {
+        let BackendSnapshot { read, backends, builder, extractor, options, replaced } = snapshot;
+        if read < self.backends_read {
+            return false;
+        }
+        self.backends_read = read;
+        if self.state.backend.as_ref().is_some_and(|n| !backends.iter().any(|c| &c.name == n)) {
+            self.state.backend = None;
+        }
+        self.backends = backends;
+        self.builder = builder;
+        self.extractor = extractor;
+        self.backend_options = options;
+        self.program_replaced = replaced;
+        self.model_tuning.retain(|name, state| {
+            let keep = self.backends.iter().any(|backend| backend.name == *name && craft_anything_ai::model_options::supported(backend))
+                && self.backend_options.get(name).and_then(|options| options.cli_model.as_ref()) == state.cli_model.as_ref();
+            if keep && !state.saving {
+                state.restore_context(self.backend_options.get(name).and_then(|options| options.cli_context));
+            }
+            keep
+        });
+        // Settings shows which backends have a saved key; the list may have changed.
+        self.check_backend_keys();
+        true
+    }
+
     /// Apply a completed background job, reporting failures and accepting picker results only for matching requests.
     fn handle_done(&mut self, done: jobs::Finished<Done>) {
         let job = done.job;
         let checked_agent = self.agent_connection_jobs.remove(&job);
+        let model_save = self.model_save_jobs.iter().find_map(|(name, id)| (*id == job).then(|| name.clone()));
+        if let Some(name) = &model_save {
+            self.model_save_jobs.remove(name);
+            if let Some(state) = self.model_tuning.get_mut(name) {
+                state.saving = false;
+                if let Some(options) = self.backend_options.get(name)
+                    && options.cli_model == state.cli_model
+                {
+                    state.restore_context(options.cli_context);
+                }
+            }
+        }
         if self.saving == Some(job) {
             self.saving = None;
         }
@@ -1622,6 +1848,8 @@ impl CraftApp {
         if self.signing_in == Some(job) {
             self.signing_in = None;
         }
+        // Any job may have saved or forgotten a sign-in (a button, the palette).
+        self.sign_in_known = None;
         // The form's own request: a newer Add replaces it, and an older answer is then stale.
         let form_request = self.server_form.connecting.as_ref().is_some_and(|(id, ..)| *id == job);
         if form_request {
@@ -1665,7 +1893,9 @@ impl CraftApp {
         match done {
             Done::Nothing => {}
             Done::Projects(mut p) => {
+                p.retain(|w| self.settings.lists_project(&w.root));
                 if let Some(ws) = &self.workspace
+                    && self.settings.lists_project(&ws.root)
                     && !p.iter().any(|w| w.root == ws.root)
                 {
                     p.insert(0, ws.clone());
@@ -1678,12 +1908,25 @@ impl CraftApp {
             Done::Created { ws, request, backend, pictures, attached } => self.created(*ws, request, backend, pictures, attached),
             Done::Thumb { path, image } => self.thumb_ready(path, image),
             Done::Preview { path, image } => self.preview_ready(path, image),
-            Done::Tool { tool, params, route, result } => self.tool_done(tool, params, route, result),
+            Done::Tool { tool, params, route, result, detach_workspace, detached_no_target } => {
+                if detached_no_target && matches!(route, Route::Chat { .. }) {
+                    self.view_dirty = true;
+                    self.state.chat.push(ChatItem::Assistant {
+                        text: tr("Open something first: drop a file or app here, or choose \"Just look inside\" on New project. Then I can look inside it."),
+                        backend: None,
+                        streaming: false,
+                    });
+                } else {
+                    self.tool_done(tool, params, route, result, detach_workspace);
+                }
+            }
             Done::Acted { tool, params, result } => self.acted(job, tool, &params, result),
-            Done::Opened { path, result } => match result {
+            Done::Opened { path, result, detach_workspace } => match result {
                 Ok(v) => {
-                    // Another target: a new conversation, so answers about two things don't mix.
-                    if self.view.active_target().is_some_and(|t| t.path != path) {
+                    // Another target: a new conversation, so answers about two things don't mix. The
+                    // engine keeps one target per content, so compare with the path it kept.
+                    let kept = v.get("path").and_then(Value::as_str).map_or_else(|| path.clone(), PathBuf::from);
+                    if self.view.active_target().is_some_and(|t| t.path != kept) {
                         self.state.chat.clear();
                         if let Some(mut c) = self.conversation.take() {
                             c.stop();
@@ -1703,11 +1946,13 @@ impl CraftApp {
                     if self.beginner() {
                         self.state.screen = Screen::Ask;
                         self.state.chat.push(ChatItem::Status(i18n::trf("Opened {name}. Taking a first look…", &[("name", &name)])));
-                        self.first_look(&tr("Here's a first look:"), false);
+                        self.first_look_with(&tr("Here's a first look:"), false, detach_workspace);
                     } else {
                         self.state.screen = Screen::Workbench;
                         self.state.rail = if self.state.rail == RailKind::Targets { RailKind::Functions } else { self.state.rail };
-                        self.load_rail(self.state.rail);
+                        // The list's tool depends on the new target's kind, not the one shown before.
+                        self.refresh_view();
+                        self.ensure_rail_loaded();
                     }
                 }
                 Err(e) if clean_room::is_refusal(&e) => self.state.modal = Some(state::Modal::DeepMode),
@@ -1725,26 +1970,8 @@ impl CraftApp {
             Done::AgentConnection(name, result) => {
                 self.agent_connections.insert(name, Some(result));
             }
-            Done::Backends(read, b, builder, extractor, options, replaced) => {
-                if read < self.backends_read {
-                    return;
-                }
-                self.backends_read = read;
-                if self.state.backend.as_ref().is_some_and(|n| !b.iter().any(|c| &c.name == n)) {
-                    self.state.backend = None;
-                }
-                self.backends = b;
-                self.builder = builder;
-                self.extractor = extractor;
-                self.backend_options = options;
-                self.program_replaced = replaced;
-                self.model_tuning.retain(|name, state| {
-                    self.backends.iter().any(|backend| backend.name == *name && craft_anything_ai::model_options::supported(backend))
-                        && self.backend_options.get(name).and_then(|options| options.cli_model.as_ref()) == state.cli_model.as_ref()
-                });
-                // Settings shows which backends have a saved key; the list may have changed (added,
-                // removed, or read again after a save).
-                self.check_backend_keys();
+            Done::Backends(snapshot) => {
+                self.apply_backends(snapshot);
             }
             Done::BackendKeys { request, keys } => {
                 if request == self.backend_keys_request {
@@ -1787,7 +2014,7 @@ impl CraftApp {
             Done::AgentModelChoices { request, context, result } => {
                 // Keep a matching result even while the engine is busy. Settings invalidates
                 // changed contexts once it can read the session again; saving rechecks too.
-                if let Some(picker) = self.agent_model_picker.as_mut().filter(|p| p.request == request && p.context == context) {
+                if let Some(picker) = self.agent_model_picker.as_mut().filter(|p| p.request == request && p.context == *context) {
                     picker.result = Some(result.map_err(|e| e.for_people()));
                 }
             }
@@ -1812,50 +2039,35 @@ impl CraftApp {
                     }
                 }
             }
-            Done::ModelChanged { name, model, result } => match result {
-                Ok(options) => {
-                    if let Some(backend) = self.backends.iter_mut().find(|backend| backend.name == name) {
-                        if backend.kind != craft_anything_ai::BackendKind::AgentCli {
-                            backend.model = model;
-                        }
-                        self.backend_options.insert(name.clone(), options);
+            Done::ModelChanged { name, result } => match result {
+                Ok(snapshot) => {
+                    if self.apply_backends(snapshot) && model_save.as_deref() == Some(name.as_str()) {
+                        self.model_tuning.remove(&name);
                     }
-                    self.model_tuning.remove(&name);
                 }
                 Err(error) => {
-                    if let Some(state) = self.model_tuning.get_mut(&name) {
-                        state.saving = false;
-                    }
                     self.toast(error.for_people(), true);
                 }
             },
-            Done::ModelOptionsSaved { params, result } => {
-                let current = self.backend_options.get(&params.backend).and_then(|options| options.cli_model.clone());
-                if current == params.expected_cli_model {
-                    if result.is_ok()
-                        && let Some(options) = self.backend_options.get_mut(&params.backend)
-                    {
-                        options.cli_context = params.context;
-                    }
-                    if let Some(state) = self.model_tuning.get_mut(&params.backend) {
-                        state.saving = false;
-                        if result.is_err()
-                            && let Some(options) = self.backend_options.get(&params.backend)
-                        {
-                            state.context = options.cli_context;
-                        }
-                    }
+            Done::ModelOptionsSaved { result } => match result {
+                Ok(snapshot) => {
+                    self.apply_backends(snapshot);
                 }
-                if let Err(error) = result {
+                Err(error) => {
                     self.toast(error.for_people(), true);
                 }
-            }
-            Done::BackendAdded { name, result, choices, address } => match result {
+            },
+            Done::BackendAdded { name, result, choices, address, submitted_command } => match result {
                 Ok(()) => {
                     if self.server_form.name.trim() == name {
                         self.server_form = ServerForm::default();
                     }
                     self.toast(i18n::trf("{name} is ready", &[("name", &name)]), false);
+                    // Clear only the draft this add sent: a command edited while the check ran is
+                    // newer and stays.
+                    if self.state.remote_commands.get(&name).is_some_and(|draft| draft.trim() == submitted_command.as_deref().unwrap_or("")) {
+                        self.state.remote_commands.remove(&name);
+                    }
                     // Picking another AI (or none) while this one connected wins.
                     if choices == self.backend_choices {
                         self.select_backend(Some(name));
@@ -1882,7 +2094,7 @@ impl CraftApp {
             Done::Picked { pick, path } => {
                 if let Some(path) = path {
                     match pick {
-                        Pick::OpenFile | Pick::OpenFolder => self.open_path(path),
+                        Pick::OpenFile | Pick::OpenFolder => self.open_path_with(path, self.state.screen != Screen::Workbench),
                         Pick::GhidraDir => {
                             self.settings.engines.ghidra.install_dir = Some(path);
                             self.settings_changed();
@@ -1937,7 +2149,7 @@ impl CraftApp {
         }
     }
 
-    fn tool_done(&mut self, tool: String, params: Value, route: Route, result: Result<ToolOutput, ToolError>) {
+    fn tool_done(&mut self, tool: String, params: Value, route: Route, result: Result<ToolOutput, ToolError>, detach: bool) {
         self.view_dirty = true;
         let fill = match &result {
             Ok(ToolOutput::Evidence(e)) => Fill::Ready(e.clone()),
@@ -1976,7 +2188,7 @@ impl CraftApp {
                         // The card carries a short id; the call it stands for waits here.
                         let id = self.next_consent;
                         self.next_consent += 1;
-                        self.pending_consent.insert(id, (tool.clone(), params, Route::Chat { intro, cta }));
+                        self.pending_consent.insert(id, (tool.clone(), params, Route::Chat { intro, cta }, detach));
                         self.state.chat.push(ChatItem::Consent { call_id: format!("ui:{id}"), tool, title, explanation: e.message, answer: None });
                         return;
                     }
@@ -2046,9 +2258,10 @@ impl CraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         self.refresh_view();
+        // A busy session needs another snapshot attempt even when the workbench is empty.
         // A conversation and jobs are checked on a timer; runs repaint the window themselves
         // (`RunOptions::wake`), so only a slow check covers them.
-        if self.conversation.as_ref().is_some_and(|c| c.is_busy()) || self.jobs.busy() {
+        if self.view_dirty || self.conversation.as_ref().is_some_and(|c| c.is_busy()) || self.jobs.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if self.runs.any_busy() {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -2061,7 +2274,7 @@ impl CraftApp {
             Screen::Home if pictures => self.add_pictures(dropped),
             _ => {
                 if let Some(p) = dropped.into_iter().next() {
-                    self.open_path(p);
+                    self.open_path_with(p, self.state.screen != Screen::Workbench);
                 }
             }
         }
@@ -2083,6 +2296,12 @@ impl CraftApp {
 
     /// Draw the whole interface.
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.draw(ui);
+        // Read after drawing, on every path out of it: the next frame's Esc needs it.
+        self.text_was_focused = ui.ctx().text_edit_focused();
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2103,6 +2322,7 @@ impl CraftApp {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(ui, |ui| guard_ui(ui, "first run", |ui| first_run::show(self, ui)));
             // An AI added from the first run reports a failure here (a wrong address or key).
             self.toasts(&ctx);
+            widgets::text_box_menu(&ctx);
             titlebar::window_edge(&ctx);
             titlebar::resize_edges(&ctx);
             return;
@@ -2128,8 +2348,10 @@ impl CraftApp {
         palette::show(self, &ctx);
         settings_ui::show(self, &ctx);
         home::modals(self, &ctx);
+        activity_box::windows(self, &ctx);
         self.toasts(&ctx);
         widgets::text_focus_ring(&ctx);
+        widgets::text_box_menu(&ctx);
         self.drop_overlay(&ctx);
         titlebar::window_edge(&ctx);
         titlebar::resize_edges(&ctx);
@@ -2154,7 +2376,10 @@ impl CraftApp {
         if let Some(next) = self.state.toasts.iter().zip(&self.toast_at).filter(|((_, e), _)| !e).map(|(_, t)| CONFIRMATION.saturating_sub(t.elapsed())).min() {
             ctx.request_repaint_after(next);
         }
-        if self.state.toasts.is_empty() {
+        // Settings already renders errors inside its bounded page. Keep them stored for its
+        // dismissal controls (and for when Settings closes), without painting a second copy.
+        let settings_errors = self.state.settings_open && self.settings.first_run_done;
+        if self.state.toasts.iter().all(|(_, error)| settings_errors && *error) {
             return;
         }
         let t = theme::Tokens::get(ctx);
@@ -2182,6 +2407,9 @@ impl CraftApp {
                 let nudge = ((side - line) / 2.0).max(0.0);
                 let inner = width - 2.0 * theme::space::MD - 2.0;
                 for (i, (text, error)) in self.state.toasts.iter().enumerate() {
+                    if settings_errors && *error {
+                        continue;
+                    }
                     egui::Frame::new()
                         .fill(t.field)
                         .stroke(egui::Stroke::new(1.0, t.card_border))
@@ -2271,8 +2499,10 @@ impl CraftApp {
                 home::dismiss(self);
             } else if self.state.settings_open {
                 self.state.settings_open = false;
-            } else if !matches!(self.state.screen, Screen::Home | Screen::Workbench) && ctx.memory(|m| m.focused().is_none()) {
-                // Back to Home, unless Esc was meant for a text field.
+            } else if !matches!(self.state.screen, Screen::Home | Screen::Workbench) && !self.text_was_focused {
+                // Back to Home, unless Esc was meant for a text field. egui has already let go of
+                // the field's focus this frame, so ask the last one; the field keeps its text,
+                // and a second Esc, with nothing focused, goes home.
                 self.state.screen = Screen::Home;
             }
         }
@@ -2304,16 +2534,20 @@ pub fn app_icon(size: f32) -> egui::Image<'static> {
 /// Run an action; a panic is logged and swallowed so one bad action never takes the app down.
 /// The configured backends and the ones chosen to build and to extract (read off the UI thread).
 pub(crate) fn backends(hub: &AiHub) -> Done {
+    Done::Backends(read_backends(hub))
+}
+
+pub(crate) fn read_backends(hub: &AiHub) -> BackendSnapshot {
     // Numbered before reading: a snapshot read after a save always outnumbers one read before it.
     static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    Done::Backends(
-        READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-        hub.backends(),
-        hub.chosen(craft_anything_ai::Role::Builder),
-        hub.chosen(craft_anything_ai::Role::Extractor),
-        hub.options(),
-        hub.replaced_programs(),
-    )
+    BackendSnapshot {
+        read: READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        backends: hub.backends(),
+        builder: hub.chosen(craft_anything_ai::Role::Builder),
+        extractor: hub.chosen(craft_anything_ai::Role::Extractor),
+        options: hub.options(),
+        replaced: hub.replaced_programs(),
+    }
 }
 
 impl CraftApp {
@@ -2362,6 +2596,13 @@ impl eframe::App for CraftApp {
             }
         }
         self.show(ui);
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "macos")]
+        menu::feed(self, ctx, raw_input);
+        #[cfg(not(target_os = "macos"))]
+        let _ = (ctx, raw_input);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2459,6 +2700,253 @@ impl Drop for CraftApp {
 mod backend_snapshot_tests {
     use super::*;
 
+    fn configured_app() -> CraftApp {
+        let app = demo::app(demo::engine(Mode::Experienced, true));
+        for (name, kind, model) in [
+            ("First", craft_anything_ai::BackendKind::OpenaiCompatible, "first-old"),
+            ("Second", craft_anything_ai::BackendKind::OpenaiCompatible, "second-old"),
+            ("Copilot", craft_anything_ai::BackendKind::AgentCli, "copilot"),
+        ] {
+            app.hub.add_backend(BackendConfig { name: name.into(), kind, model: model.into(), base_url: None, ssh_host: None, enabled: true }, None).unwrap();
+        }
+        let mut app = app;
+        app.handle_done(jobs::Finished { job: 0, result: Ok(backends(&app.hub)) });
+        app
+    }
+
+    /// Hold a real worker result back while a later snapshot is shown. The save itself and the
+    /// result construction both run through the same path as Settings; no race timing is needed.
+    fn take_last_job(app: &mut CraftApp) -> jobs::Finished<Done> {
+        let job = app.jobs.list.last().unwrap().id;
+        let started = Instant::now();
+        loop {
+            let mut picked = None;
+            for finished in app.jobs.poll() {
+                if finished.job == job {
+                    picked = Some(finished);
+                } else {
+                    app.handle_done(finished);
+                }
+            }
+            if let Some(finished) = picked {
+                assert!(finished.result.is_ok());
+                return finished;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "settings worker did not finish");
+            std::thread::park_timeout(Duration::from_millis(1));
+        }
+    }
+
+    fn options(context: craft_anything_ai::config::CliContext) -> craft_anything_ai::model_options::SetModelOptions {
+        craft_anything_ai::model_options::SetModelOptions { backend: "Copilot".into(), expected_cli_model: None, context: Some(context) }
+    }
+
+    fn shown_model<'a>(app: &'a CraftApp, name: &str) -> &'a str {
+        &app.backends.iter().find(|backend| backend.name == name).unwrap().model
+    }
+
+    fn tuning(context: craft_anything_ai::config::CliContext) -> ModelTuningDraft {
+        ModelTuningDraft { backend: "Copilot".into(), cli_model: None, choices: None, context: Some(context), saving: false, error: None }
+    }
+
+    #[test]
+    fn a_model_save_outnumbers_a_refresh_read_before_it() {
+        let mut app = configured_app();
+        let old = backends(&app.hub);
+        app.set_model("First", "first-new");
+        let saved = take_last_job(&mut app);
+        app.handle_done(saved);
+        assert_eq!(shown_model(&app, "First"), "first-new");
+        app.handle_done(jobs::Finished { job: 0, result: Ok(old) });
+        assert_eq!(shown_model(&app, "First"), "first-new", "a delayed refresh cannot undo a completed model save");
+    }
+
+    #[test]
+    fn a_delayed_model_result_cannot_replace_a_newer_snapshot() {
+        let mut app = configured_app();
+        app.set_model("First", "first-intermediate");
+        let delayed = take_last_job(&mut app);
+        app.hub.set_model("First", "first-newest").unwrap();
+        app.handle_done(jobs::Finished { job: 0, result: Ok(backends(&app.hub)) });
+        app.handle_done(delayed);
+        assert_eq!(shown_model(&app, "First"), "first-newest");
+    }
+
+    #[test]
+    fn a_model_options_save_outnumbers_a_refresh_read_before_it() {
+        let mut app = configured_app();
+        let old = backends(&app.hub);
+        app.set_model_options(options(craft_anything_ai::config::CliContext::Long));
+        let saved = take_last_job(&mut app);
+        app.handle_done(saved);
+        app.handle_done(jobs::Finished { job: 0, result: Ok(old) });
+        assert_eq!(app.backend_options["Copilot"].cli_context, Some(craft_anything_ai::config::CliContext::Long));
+    }
+
+    #[test]
+    fn a_delayed_options_result_cannot_replace_a_newer_snapshot() {
+        let mut app = configured_app();
+        app.set_model_options(options(craft_anything_ai::config::CliContext::Long));
+        let delayed = take_last_job(&mut app);
+        app.hub.set_model_options(&options(craft_anything_ai::config::CliContext::Standard)).unwrap();
+        app.handle_done(jobs::Finished { job: 0, result: Ok(backends(&app.hub)) });
+        app.handle_done(delayed);
+        assert_eq!(app.backend_options["Copilot"].cli_context, Some(craft_anything_ai::config::CliContext::Standard));
+    }
+
+    #[test]
+    fn model_saves_on_different_backends_survive_reversed_results() {
+        let mut app = configured_app();
+        app.set_model("First", "first-new");
+        let first = take_last_job(&mut app);
+        app.set_model("Second", "second-new");
+        let second = take_last_job(&mut app);
+        app.handle_done(second);
+        app.handle_done(first);
+        assert_eq!(shown_model(&app, "First"), "first-new");
+        assert_eq!(shown_model(&app, "Second"), "second-new");
+    }
+
+    #[test]
+    fn a_failed_model_save_keeps_the_current_settings_and_reports_the_error() {
+        let mut app = configured_app();
+        app.set_model("First", "");
+        let failed = take_last_job(&mut app);
+        app.handle_done(failed);
+        assert_eq!(shown_model(&app, "First"), "first-old");
+        assert!(app.state.toasts.iter().any(|(message, error)| *error && message.contains("Name a model")));
+    }
+
+    #[test]
+    fn an_older_options_result_does_not_settle_a_newer_save() {
+        use craft_anything_ai::config::CliContext::{Long, Standard};
+        let mut app = configured_app();
+        app.model_tuning.insert("Copilot".into(), tuning(Long));
+        app.set_model_options(options(Long));
+        let old = take_last_job(&mut app);
+        app.model_tuning.get_mut("Copilot").unwrap().context = Some(Standard);
+        app.set_model_options(options(Standard));
+        let new = take_last_job(&mut app);
+
+        app.handle_done(old);
+        assert!(app.model_tuning["Copilot"].saving, "the newer worker still owns the controls");
+        assert_eq!(app.model_tuning["Copilot"].context, Some(Standard));
+        app.handle_done(new);
+        assert!(!app.model_tuning["Copilot"].saving);
+        assert_eq!(app.model_tuning["Copilot"].context, Some(Standard));
+        assert_eq!(app.backend_options["Copilot"].cli_context, Some(Standard));
+    }
+
+    #[test]
+    fn a_superseded_options_save_settles_to_the_newest_shown_values() {
+        use craft_anything_ai::config::CliContext::{Long, Standard};
+        let mut app = configured_app();
+        app.model_tuning.insert("Copilot".into(), tuning(Long));
+        app.set_model_options(options(Long));
+        let delayed = take_last_job(&mut app);
+        app.hub.set_model_options(&options(Standard)).unwrap();
+        app.handle_done(jobs::Finished { job: 0, result: Ok(backends(&app.hub)) });
+
+        app.handle_done(delayed);
+        assert!(!app.model_tuning["Copilot"].saving);
+        assert_eq!(app.model_tuning["Copilot"].context, Some(Standard));
+    }
+
+    fn context_choices(values: Option<Vec<craft_anything_ai::config::CliContext>>) -> ModelTuningDraft {
+        let mut draft = tuning(craft_anything_ai::config::CliContext::Long);
+        if let Some(values) = values {
+            draft.set_choices(craft_anything_ai::model_options::ModelTuning {
+                model: "test-model".into(),
+                context: values
+                    .into_iter()
+                    .map(|value| craft_anything_ai::model_options::ModelOption { value, label: "Context".into(), description: None })
+                    .collect(),
+                reasoning: Vec::new(),
+            });
+        }
+        draft
+    }
+
+    #[test]
+    fn a_refreshed_context_respects_loaded_model_choices() {
+        use craft_anything_ai::config::CliContext::{Long, Standard};
+        for (choices, expected) in [(None, Some(Long)), (Some(vec![Long]), Some(Long)), (Some(vec![Standard]), None), (Some(Vec::new()), None)] {
+            let mut app = configured_app();
+            app.hub.set_model_options(&options(Long)).unwrap();
+            let draft = context_choices(choices);
+            app.model_tuning.insert("Copilot".into(), draft);
+            app.handle_done(jobs::Finished { job: 0, result: Ok(backends(&app.hub)) });
+            assert_eq!(app.model_tuning["Copilot"].params().context, expected);
+            assert_eq!(app.backend_options["Copilot"].cli_context, Some(Long), "discovery filters controls, not the saved configuration");
+        }
+    }
+
+    #[test]
+    fn a_settled_context_respects_loaded_model_choices() {
+        use craft_anything_ai::config::CliContext::{Long, Standard};
+        for (choices, expected) in [(None, Some(Long)), (Some(vec![Long]), Some(Long)), (Some(vec![Standard]), None), (Some(Vec::new()), None)] {
+            let mut app = configured_app();
+            let mut draft = context_choices(choices);
+            draft.context = None;
+            app.model_tuning.insert("Copilot".into(), draft);
+            app.set_model_options(craft_anything_ai::model_options::SetModelOptions { backend: "Copilot".into(), expected_cli_model: None, context: None });
+            let delayed = take_last_job(&mut app);
+            app.hub.set_model_options(&options(Long)).unwrap();
+            app.handle_done(jobs::Finished { job: 0, result: Ok(backends(&app.hub)) });
+            app.handle_done(delayed);
+            assert!(!app.model_tuning["Copilot"].saving);
+            assert_eq!(app.model_tuning["Copilot"].params().context, expected);
+            assert_eq!(app.backend_options["Copilot"].cli_context, Some(Long));
+        }
+    }
+
+    #[test]
+    fn a_delayed_model_result_keeps_controls_for_the_newer_backend_configuration() {
+        let mut app = configured_app();
+        app.set_model("First", "intermediate-model");
+        let delayed = take_last_job(&mut app);
+        // A later configuration read replaced this API backend with a CLI backend. Its model
+        // controls must survive the older API save's result; no installed CLI is needed here.
+        let mut config = app.backends.iter().find(|backend| backend.name == "First").unwrap().clone();
+        config.kind = craft_anything_ai::BackendKind::AgentCli;
+        config.model = "copilot".into();
+        app.hub
+            .add_backend_with(
+                craft_anything_ai::BackendEntry {
+                    config,
+                    options: craft_anything_ai::BackendOptions { cli_model: Some("newest-model".into()), ..Default::default() },
+                },
+                None,
+            )
+            .unwrap();
+        app.handle_done(jobs::Finished { job: 0, result: Ok(backends(&app.hub)) });
+        let mut draft = tuning(craft_anything_ai::config::CliContext::Long);
+        draft.backend = "First".into();
+        draft.cli_model = Some("newest-model".into());
+        draft.error = Some("Fresh discovery".into());
+        app.model_tuning.insert("First".into(), draft);
+
+        app.handle_done(delayed);
+        assert_eq!(app.backend_options["First"].cli_model.as_deref(), Some("newest-model"));
+        assert_eq!(app.model_tuning["First"].error.as_deref(), Some("Fresh discovery"));
+    }
+
+    #[test]
+    fn a_rejected_options_save_restores_the_controls_and_reports_the_error() {
+        let mut app = configured_app();
+        app.model_tuning.insert("Copilot".into(), tuning(craft_anything_ai::config::CliContext::Long));
+        let mut params = options(craft_anything_ai::config::CliContext::Long);
+        params.expected_cli_model = Some("a-model-that-is-no-longer-selected".into());
+        app.set_model_options(params);
+        let failed = take_last_job(&mut app);
+
+        app.handle_done(failed);
+        assert!(!app.model_tuning["Copilot"].saving);
+        assert_eq!(app.model_tuning["Copilot"].context, None);
+        assert_eq!(app.backend_options["Copilot"].cli_context, None);
+        assert!(app.state.toasts.iter().any(|(_, error)| *error));
+    }
+
     /// A backends snapshot read before the one already shown (a slow refresh finishing after a
     /// save's) is dropped, so it can't put back what the save changed.
     #[test]
@@ -2473,12 +2961,495 @@ mod backend_snapshot_tests {
                 ssh_host: None,
                 enabled: true,
             };
-            Done::Backends(read, vec![backend], None, None, Default::default(), Default::default())
+            Done::Backends(BackendSnapshot {
+                read,
+                backends: vec![backend],
+                builder: None,
+                extractor: None,
+                options: Default::default(),
+                replaced: Default::default(),
+            })
         };
         app.handle_done(jobs::Finished { job: 1, result: Ok(snapshot(10, "New")) });
         app.handle_done(jobs::Finished { job: 2, result: Ok(snapshot(5, "Old")) });
         assert_eq!(app.backends.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["New"]);
         app.handle_done(jobs::Finished { job: 3, result: Ok(snapshot(11, "Newer")) });
         assert_eq!(app.backends.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["Newer"]);
+    }
+
+    /// #2341: opening a file (`open_path`) or website (`run_tool("web_site_open", Route::Chat)`)
+    /// from "Just look inside" detaches any build workspace's `investigation.cany` on the worker
+    /// thread before the tool runs.
+    #[test]
+    fn just_look_inside_open_path_and_web_site_open_detach_build_investigation() {
+        use craft_anything_engine::project::{Project, Purpose};
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = demo::engine(Mode::Beginner, true);
+        let ws = Workspace::create(&dir.path().join("projects"), "ProjectA", "Build A", TargetRef::None).unwrap();
+        let inv_a = ws.investigation_dir();
+        let attach = || {
+            let p = Project::open(&inv_a).or_else(|_| Project::create(&inv_a, "ProjectA", Purpose::default())).unwrap();
+            engine.session().open_project(p).unwrap();
+        };
+        let drain_jobs = |app: &mut CraftApp, targets: &[u64]| {
+            let mut pending: std::collections::HashSet<u64> = targets.iter().copied().collect();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !pending.is_empty() && std::time::Instant::now() < deadline {
+                for f in app.jobs.poll() {
+                    pending.remove(&f.job);
+                    app.handle_done(f);
+                }
+                if !pending.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            assert!(pending.is_empty(), "background jobs did not finish: {pending:?}");
+        };
+
+        let mut app = demo::app(engine.clone());
+        // Deep mode lets core_target_open load file_b instead of being refused by Clean room.
+        demo::deep(&mut app);
+        let journal_of_a = || {
+            std::fs::read_dir(inv_a.join("journal"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        // 1. `open_path` detaches build workspace A on its own worker (verified before
+        //    `Done::Opened` runs `first_look`), and any follow-up `first_look` chat job started in
+        //    Beginner mode finishes before later steps re-attach A.
+        attach();
+        let file_b = dir.path().join("other.bin");
+        std::fs::write(&file_b, b"unrelated target B").unwrap();
+        let chat_before = app.chat_jobs.len();
+        app.open_path(file_b.clone());
+        let open_job = app.jobs.list.last().expect("open_path spawned a job").id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut opened = None;
+        while opened.is_none() && std::time::Instant::now() < deadline {
+            for f in app.jobs.poll() {
+                if f.job == open_job {
+                    opened = Some(f);
+                } else {
+                    app.handle_done(f);
+                }
+            }
+            if opened.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let opened = opened.expect("open_path job finished");
+        match &opened.result {
+            Ok(Done::Opened { result: Ok(_), .. }) => {}
+            Ok(Done::Opened { result: Err(e), .. }) => panic!("open_path failed for unrelated target B: {e:?}"),
+            Ok(_) => panic!("open_path job returned unexpected Done variant"),
+            Err(e) => panic!("open_path worker failed: {e}"),
+        }
+        assert!(engine.session().project.is_none(), "open_path worker detached build workspace A before first_look");
+        assert_eq!(
+            engine.session().active().expect("opened target B is active").target.path,
+            file_b,
+            "session active target must be file_b rather than the demo target"
+        );
+        app.handle_done(opened);
+        let follow_up: Vec<u64> = app.chat_jobs[chat_before..].to_vec();
+        if !follow_up.is_empty() {
+            drain_jobs(&mut app, &follow_up);
+        }
+
+        // 2. `run_tool("web_site_open", ..., Route::Chat)` detaches build workspace A.
+        attach();
+        app.run_tool("web_site_open", json!({"url": "not-a-valid-url"}), Route::Chat { intro: String::new(), cta: false }, Consent::NotAsked);
+        let web_job = *app.chat_jobs.last().expect("web_site_open spawned a chat job");
+        drain_jobs(&mut app, &[web_job]);
+        assert!(engine.session().project.is_none(), "web_site_open chat entry detached build workspace A");
+
+        // 3a. With no AI backend configured, `send(..., true)` while build project A and A's target
+        //     are attached detaches A, closes A's target, avoids leaking `core_target_triage` into
+        //     A's journal, and shows the "Open something first" guidance instead of an error card.
+        app.state.backend = None;
+        app.conversation = None;
+        app.state.chat.clear();
+        attach();
+        engine.session().add_target(craft_anything_engine::Target::from_bytes(file_b.clone(), "other.bin".into(), b"unrelated target B".to_vec()));
+        app.mark_dirty();
+        app.refresh_view();
+        assert!(app.view.active.is_some(), "attached build target is active before send()");
+        let chat_before = app.chat_jobs.len();
+        app.send("What is inside this file?", true);
+        let first_look_jobs: Vec<u64> = app.chat_jobs[chat_before..].to_vec();
+        assert!(!first_look_jobs.is_empty(), "send() without an AI backend spawned a first_look chat job");
+        drain_jobs(&mut app, &first_look_jobs);
+        assert!(engine.session().project.is_none(), "no-AI first_look chat detached build workspace A");
+        assert!(engine.session().active_id().is_none(), "detaching A also cleared A's target");
+        assert!(
+            !app.state.chat.iter().any(|item| matches!(item, ChatItem::Error { .. })),
+            "detaching build workspace A must not show a No-target error card: {:?}",
+            app.state.chat
+        );
+        assert!(
+            app.state.chat.iter().any(|item| matches!(item, ChatItem::Assistant { text, .. } if text.contains("Open something first"))),
+            "detaching build workspace A must guide the user to open something first: {:?}",
+            app.state.chat
+        );
+        let journal = journal_of_a();
+        assert!(!journal.contains("core_target_triage"), "no-AI first_look must not leak core_target_triage into A's journal: {journal}");
+
+        // 3b. After detaching A and opening an unrelated target B, no-AI `send(..., true)` runs
+        //     `core_target_triage` on B and shows a Proof card without error.
+        app.state.chat.clear();
+        engine.session().add_target(craft_anything_engine::Target::from_bytes(file_b.clone(), "other.bin".into(), b"unrelated target B".to_vec()));
+        app.mark_dirty();
+        app.refresh_view();
+        let chat_before = app.chat_jobs.len();
+        app.send("Inspect B", true);
+        let b_jobs: Vec<u64> = app.chat_jobs[chat_before..].to_vec();
+        assert!(!b_jobs.is_empty());
+        drain_jobs(&mut app, &b_jobs);
+        assert!(
+            app.state.chat.iter().any(|item| matches!(item, ChatItem::Proof { .. })),
+            "no-AI Ask on an already-detached target B must show a proof card: {:?}",
+            app.state.chat
+        );
+        assert!(!app.state.chat.iter().any(|item| matches!(item, ChatItem::Error { .. })));
+
+        // 4. "A game's files": each GameFiles action re-attaches A first, drains its own job(s),
+        //    and asserts A was detached and its tool was not journaled into A.
+        attach();
+        let game_dir = dir.path().join("unrelated-game");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        game_files::folder_picked(&mut app, game_dir.clone());
+        let game_jobs: Vec<u64> = app.state.game.jobs.keys().copied().collect();
+        assert_eq!(game_jobs.len(), 2, "folder_picked spawned archive scan and triage jobs");
+        drain_jobs(&mut app, &game_jobs);
+        assert!(engine.session().project.is_none(), "game_files::folder_picked detached build workspace A");
+        let journal = journal_of_a();
+        assert!(
+            !journal.contains("game_archives_list") && !journal.contains("core_target_triage"),
+            "folder_picked tools must not leak into build project A's journal: {journal}"
+        );
+
+        let fake_archive = game_dir.join("missing.pak").display().to_string();
+        for (kind, tool) in
+            [("unreal_pak", "game_pak_list"), ("unity_assets", "game_unity_list"), ("unreal_iostore", "game_iostore_list"), ("other", "game_unity_bundle_list")]
+        {
+            attach();
+            let before_jobs = app.jobs.list.len();
+            game_files::open_archive(&mut app, fake_archive.clone(), kind.into());
+            let new_jobs: Vec<u64> = app.jobs.list[before_jobs..].iter().map(|j| j.id).collect();
+            assert_eq!(new_jobs.len(), 1, "open_archive({kind}) spawned a listing job");
+            drain_jobs(&mut app, &new_jobs);
+            assert!(engine.session().project.is_none(), "open_archive({kind}) detached build workspace A");
+            let journal = journal_of_a();
+            assert!(!journal.contains(tool), "open_archive({kind}) must not leak {tool} into A's journal: {journal}");
+        }
+
+        for (kind, item, tool) in [
+            ("unreal_pak", json!({"path": "Hero/Tex.uasset"}), "game_unreal_texture_export"),
+            ("unity_bundle", json!({"file": "CAB-1", "path_id": 1}), "game_unity_asset_export"),
+        ] {
+            attach();
+            app.state.game.pending = Some(state::PendingPicture { archive: fake_archive.clone(), kind: kind.into(), item, name: "pic.png".into() });
+            let before_jobs = app.jobs.list.len();
+            game_files::save_to(&mut app, dir.path().join(format!("out-{kind}.png")));
+            let new_jobs: Vec<u64> = app.jobs.list[before_jobs..].iter().map(|j| j.id).collect();
+            assert_eq!(new_jobs.len(), 1, "save_to({kind}) spawned an export job");
+            drain_jobs(&mut app, &new_jobs);
+            assert!(engine.session().project.is_none(), "save_to({kind}) detached build workspace A");
+            let journal = journal_of_a();
+            assert!(!journal.contains(tool), "save_to({kind}) must not leak {tool} into A's journal: {journal}");
+        }
+    }
+
+    /// #2341 review: opening a project's own target in the workbench (`open_path_with(..., false)`)
+    /// and opening additional targets from `Screen::Workbench` (`Done::Picked` for `Pick::OpenFile`)
+    /// keep build project A attached and preserve previously opened workbench targets.
+    #[test]
+    fn workbench_open_path_keeps_build_project_and_existing_targets() {
+        use craft_anything_engine::project::{Project, Purpose};
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = demo::engine(Mode::Experienced, true);
+        let ws = Workspace::create(&dir.path().join("projects"), "ProjectA", "Build A", TargetRef::None).unwrap();
+        let inv_a = ws.investigation_dir();
+        let p = Project::open(&inv_a).or_else(|_| Project::create(&inv_a, "ProjectA", Purpose::default())).unwrap();
+        engine.session().open_project(p).unwrap();
+
+        let mut app = demo::app(engine.clone());
+        demo::deep(&mut app);
+        app.state.screen = Screen::Workbench;
+        let drain_jobs = |app: &mut CraftApp, targets: &[u64]| {
+            let mut pending: std::collections::HashSet<u64> = targets.iter().copied().collect();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !pending.is_empty() && std::time::Instant::now() < deadline {
+                for f in app.jobs.poll() {
+                    pending.remove(&f.job);
+                    app.handle_done(f);
+                }
+                if !pending.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            assert!(pending.is_empty(), "background jobs did not finish: {pending:?}");
+        };
+
+        let file_a = dir.path().join("project-a.bin");
+        let file_c = dir.path().join("helper.bin");
+        std::fs::write(&file_a, b"project A target").unwrap();
+        std::fs::write(&file_c, b"companion helper").unwrap();
+
+        // 1. "Open in the workbench" opens the project's own target without detaching project A.
+        app.open_path_with(file_a.clone(), false);
+        let open_job = app.jobs.list.last().expect("open_path_with spawned a job").id;
+        drain_jobs(&mut app, &[open_job]);
+        assert_eq!(engine.session().project.as_ref().map(|p| p.root.clone()), Some(inv_a.clone()), "open_path_with(..., false) keeps build project A attached");
+        assert!(engine.session().targets().any(|t| t.target.path == file_a), "project A's target is open");
+
+        // 2. Opening another target from `Screen::Workbench` (`+` / Open file picker) keeps A and
+        //    both targets open together.
+        let before_jobs = app.jobs.list.len();
+        app.handle_done(jobs::Finished { job: 9999, result: Ok(Done::Picked { pick: Pick::OpenFile, path: Some(file_c.clone()) }) });
+        let pick_jobs: Vec<u64> = app.jobs.list[before_jobs..].iter().map(|j| j.id).collect();
+        assert_eq!(pick_jobs.len(), 1, "workbench OpenFile spawned an open job");
+        drain_jobs(&mut app, &pick_jobs);
+        assert_eq!(
+            engine.session().project.as_ref().map(|p| p.root.clone()),
+            Some(inv_a.clone()),
+            "opening another target in Screen::Workbench keeps build project A attached"
+        );
+        assert!(engine.session().targets().any(|t| t.target.path == file_a), "existing workbench target stays open");
+        assert!(engine.session().targets().any(|t| t.target.path == file_c), "second workbench target is added");
+    }
+
+    /// #2341 review: `refresh_view` must reload the cached evidence ledger after detaching a build
+    /// project even when the new session records the same number of entries as the detached one.
+    #[test]
+    fn refresh_view_reloads_ledger_when_detached_project_has_same_entry_count() {
+        use craft_anything_engine::evidence::{Confidence, Environment, EvidenceBuilder, Subject};
+        use craft_anything_engine::project::{Project, Purpose};
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = craft_anything_engine::Session::isolated(&dir.path().join("cfg"));
+        session.settings.language = "en".into();
+        let engine = Arc::new(Engine::new(session));
+        let ws = Workspace::create(&dir.path().join("projects"), "ProjectA", "Build A", TargetRef::None).unwrap();
+        let inv_a = Project::create(&ws.investigation_dir(), "ProjectA", Purpose::default()).unwrap();
+        let make_ev = |tool: &str| {
+            EvidenceBuilder::new(tool, Subject { kind: "file".into(), sha256: None, name: Some(tool.into()) }, Environment::builtin(false))
+                .result(json!({"from": tool}))
+                .summary(tool)
+                .confidence(Confidence::Observed)
+                .build()
+                .unwrap()
+        };
+        let ev_a = make_ev("tool_from_project_a");
+        inv_a.store_evidence(&ev_a).unwrap();
+        engine.session().open_project(inv_a).unwrap();
+
+        let mut app = demo::app(engine.clone());
+        app.mark_dirty();
+        app.refresh_view();
+        assert_eq!(app.view.ledger.len(), 1);
+        assert_eq!(app.view.ledger[0].id, ev_a.id, "initial view shows project A's evidence");
+
+        // Detach project A and record 1 new evidence entry (same count as before) without marking
+        // `view_dirty`, simulating a periodic `refresh_view` after a detached worker call.
+        assert!(engine.session().detach_workspace_investigation());
+        let ev_b = make_ev("tool_after_detach");
+        engine.session().record(ev_b.clone()).unwrap();
+        assert!(!app.view_dirty);
+        app.last_view = Some(Instant::now() - Duration::from_secs(5));
+        app.refresh_view();
+
+        assert_eq!(app.view.ledger.len(), 1);
+        assert_eq!(app.view.ledger[0].id, ev_b.id, "refreshed view shows new evidence instead of detached project A's");
+        assert!(app.view.project.is_none());
+
+        // Same project (None) and same entry count (1), but a different head entry must also reload.
+        engine.session().clear_ledger();
+        let ev_c = make_ev("tool_after_clear");
+        engine.session().record(ev_c.clone()).unwrap();
+        assert!(!app.view_dirty);
+        app.last_view = Some(Instant::now() - Duration::from_secs(5));
+        app.refresh_view();
+        assert_eq!(app.view.ledger.len(), 1);
+        assert_eq!(app.view.ledger[0].id, ev_c.id, "refreshed view reloads when head id changes with the same project and count");
+    }
+
+    /// Local loopback HTTP server that answers every request with HTTP 500 so `ApiConversation`
+    /// finishes a turn quickly without depending on closed-port timeout behaviour.
+    struct MockApiServer {
+        base_url: String,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockApiServer {
+        fn start() -> Self {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_flag = stop.clone();
+            let thread = std::thread::spawn(move || {
+                while !stop_flag.load(std::sync::atomic::Ordering::Acquire) {
+                    let mut stream = match listener.accept() {
+                        Ok((stream, _)) => stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = stream.flush();
+                }
+            });
+            Self { base_url: format!("http://{addr}/v1"), stop, thread: Some(thread) }
+        }
+    }
+
+    impl Drop for MockApiServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// Build a headless `CraftApp` pointed at `server` with isolated English settings.
+    fn make_local_api_app(cfg_dir: &std::path::Path, mode: Mode, server: &MockApiServer) -> (Arc<Engine>, CraftApp) {
+        let mut session = craft_anything_engine::Session::isolated(cfg_dir);
+        session.settings.mode = mode;
+        session.settings.language = "en".into();
+        let engine = Arc::new(Engine::new(session));
+        let mut app = demo::app(engine.clone());
+        let cfg = BackendConfig {
+            name: "LocalBox".into(),
+            kind: craft_anything_ai::BackendKind::OpenaiCompatible,
+            model: "m".into(),
+            base_url: Some(server.base_url.clone()),
+            ssh_host: None,
+            enabled: true,
+        };
+        app.hub.add_backend(cfg, None).unwrap();
+        app.state.backend = Some("LocalBox".into());
+        (engine, app)
+    }
+
+    /// Poll `app`'s active conversation until the current turn finishes (up to 30s).
+    fn wait_turn(app: &mut CraftApp) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            app.poll_conversation();
+            if !app.answering() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("conversation did not finish turn");
+    }
+
+    /// #2341 review: sending from the Experienced workbench console (`detach_workspace = false`)
+    /// keeps build project A attached, while sending from Beginner Ask (`detach_workspace = true`)
+    /// detaches A.
+    #[test]
+    fn workbench_send_keeps_build_project_while_ask_send_detaches_it() {
+        use craft_anything_engine::project::{Project, Purpose};
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+        let server = MockApiServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(&dir.path().join("projects"), "ProjectA", "Build A", TargetRef::None).unwrap();
+        let inv_a = ws.investigation_dir();
+        let make_attached = |mode: Mode| {
+            let (engine, app) = make_local_api_app(&dir.path().join(format!("cfg-{mode:?}")), mode, &server);
+            let p = Project::open(&inv_a).or_else(|_| Project::create(&inv_a, "ProjectA", Purpose::default())).unwrap();
+            engine.session().open_project(p).unwrap();
+            (engine, app)
+        };
+
+        // 1. Experienced workbench console path keeps build project A attached.
+        let (wb_engine, mut wb_app) = make_attached(Mode::Experienced);
+        wb_app.send("Inspect build project A", false);
+        wait_turn(&mut wb_app);
+        assert_eq!(
+            wb_engine.session().project.as_ref().map(|p| p.root.clone()),
+            Some(inv_a.clone()),
+            "workbench console chat must keep build project A attached"
+        );
+
+        // 2. Beginner Ask ("Just look inside") path detaches build project A.
+        let (ask_engine, mut ask_app) = make_attached(Mode::Beginner);
+        ask_app.send("Look inside something else", true);
+        wait_turn(&mut ask_app);
+        assert!(ask_engine.session().project.is_none(), "Beginner Ask chat must detach build project A");
+    }
+
+    /// #2341 review: switching between Beginner Ask (`detach_workspace = true`) and the
+    /// Experienced workbench console (`detach_workspace = false`) on the same `CraftApp` replaces
+    /// the active conversation with the matching mode without clearing `state.chat`.
+    #[test]
+    fn send_switches_conversation_when_detach_mode_changes() {
+        use craft_anything_engine::project::{Project, Purpose};
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+        let server = MockApiServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(&dir.path().join("projects"), "ProjectA", "Build A", TargetRef::None).unwrap();
+        let inv_a = ws.investigation_dir();
+        let attach = |engine: &Arc<Engine>| {
+            let p = Project::open(&inv_a).or_else(|_| Project::create(&inv_a, "ProjectA", Purpose::default())).unwrap();
+            engine.session().open_project(p).unwrap();
+        };
+
+        // 1. Ask (detached) -> attach A -> workbench (attached): A must stay attached and chat stays intact.
+        let (engine1, mut app1) = make_local_api_app(&dir.path().join("cfg-ask-to-wb"), Mode::Beginner, &server);
+        app1.send("First ask", true);
+        wait_turn(&mut app1);
+        attach(&engine1);
+        app1.send("Continue in workbench", false);
+        wait_turn(&mut app1);
+        assert_eq!(
+            engine1.session().project.as_ref().map(|p| p.root.clone()),
+            Some(inv_a.clone()),
+            "switching from Ask to workbench chat must keep build project A attached"
+        );
+        assert!(
+            app1.state.chat.iter().any(|item| matches!(item, ChatItem::User(t) if t == "First ask")),
+            "switching conversation mode must not clear existing chat history"
+        );
+
+        // 2. Workbench (attached) -> attach A -> Ask (detached): A must be detached and chat stays intact.
+        let (engine2, mut app2) = make_local_api_app(&dir.path().join("cfg-wb-to-ask"), Mode::Experienced, &server);
+        app2.send("First workbench", false);
+        wait_turn(&mut app2);
+        attach(&engine2);
+        app2.send("Switch to Ask", true);
+        wait_turn(&mut app2);
+        assert!(engine2.session().project.is_none(), "switching from workbench to Ask chat must detach build project A");
+        assert!(
+            app2.state.chat.iter().any(|item| matches!(item, ChatItem::User(t) if t == "First workbench")),
+            "switching conversation mode must not clear existing chat history"
+        );
     }
 }

@@ -210,7 +210,6 @@ pub fn deep_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
 /// Asked when Deep mode could use Ghidra and it isn't here: get it (then use it), or go on without.
 pub fn ghidra_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     let t = Tokens::get(ui.ctx());
-    ui.set_width(520.0);
     let ready = app.ghidra_ready();
     let downloading = app.ghidra_download();
     ui.horizontal(|ui| {
@@ -296,7 +295,7 @@ pub fn ghidra_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
 
 /// The memory the person set for Ghidra (GB), or `None` for the automatic amount.
 pub fn ghidra_memory(app: &CraftApp) -> Option<u64> {
-    app.settings.engines.ghidra.memory_gb.map(|g| g.clamp(*ghidra::HEAP_GB.start(), *ghidra::HEAP_GB.end()))
+    app.settings.engines.ghidra.memory_gb.map(|g| g.clamp(*ghidra::SET_HEAP_GB.start(), *ghidra::SET_HEAP_GB.end()))
 }
 
 /// "Ghidra will use …": the automatic amount in words, or the set one.
@@ -349,7 +348,7 @@ pub fn ghidra_memory_setting(app: &mut CraftApp, ui: &mut Ui) {
                         ui.spacing_mut().slider_width = 180.0;
                         ui.visuals_mut().widgets.inactive.bg_fill = t.field_border;
                         ui.visuals_mut().selection.bg_fill = t.accent;
-                        ui.add(egui::Slider::new(&mut gb, ghidra::HEAP_GB).suffix(" GB").trailing_fill(true))
+                        ui.add(egui::Slider::new(&mut gb, ghidra::SET_HEAP_GB).suffix(" GB").trailing_fill(true))
                     })
                     .inner;
                 let r = widgets::named(r, "Memory for Ghidra");
@@ -450,17 +449,36 @@ impl CraftApp {
 
 /// A provider's key field and its Save button; returns the key when Save is pressed.
 fn key_field(app: &mut CraftApp, ui: &mut Ui, provider: &dyn AssetProvider, save: &str) -> Option<String> {
+    let t = Tokens::get(ui.ctx());
     let mut out = None;
-    ui.horizontal(|ui| {
+    let frame = widgets::text_field_frame_compact(&t);
+    let margin = frame.total_margin().sum().x;
+    let available = ui.available_width();
+    let width = (available - margin).clamp(0.0, 320.0);
+    let size = theme::ControlSize::Medium;
+    let button_width = widgets::label_galley(ui, &tr(save), size.text(), t.text).size().x + 2.0 * size.pad_x();
+    // TextEdit's desired width includes its frame; don't count those margins twice.
+    let narrow = width + ui.spacing().item_spacing.x + button_width > available;
+    let add = |ui: &mut Ui| {
         let key = app.key_inputs.entry(provider.id().into()).or_default();
-        let r = ui.add(widgets::field(ui, key, &trf("Paste your {name} key", &[("name", provider.name())])).password(true).desired_width(320.0));
+        let r = ui.add(
+            widgets::field(ui, key, "")
+                .password(true)
+                .hint_text(RichText::new(trf("Paste your {name} key", &[("name", provider.name())])).size(widgets::CONTROL_TEXT))
+                .desired_width(width),
+        );
         widgets::named(r, &trf("{name} key", &[("name", provider.name())]));
         let k = key.trim().to_string();
         if widgets::primary_icon(ui, None, save, !k.is_empty()).clicked() && !k.is_empty() {
             key.clear();
             out = Some(k);
         }
-    });
+    };
+    if narrow {
+        ui.vertical(add);
+    } else {
+        ui.horizontal(add);
+    }
     out
 }
 
@@ -497,7 +515,6 @@ pub fn assets_toggle(app: &mut CraftApp, ui: &mut Ui, mut on: bool) {
 /// Asks for a fal.ai key when generated assets are turned on without one.
 pub fn assets_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     let t = Tokens::get(ui.ctx());
-    ui.set_width(520.0);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, t.radius, t.accent_soft);
@@ -811,7 +828,6 @@ fn steps(app: &CraftApp, b: Builder, inv: &Inventory) -> Vec<Step> {
 /// The body of the "Get <engine>" dialog. Sets `close` when the person is done with it.
 pub fn modal(app: &mut CraftApp, ui: &mut Ui, b: Builder, close: &mut bool) {
     let t = Tokens::get(ui.ctx());
-    ui.set_width(520.0);
     let Some(inv) = app.game_engines.clone() else {
         ui.horizontal(|ui| {
             ui.add(crate::widgets::Spinner::new().size(theme::icon::MD).color(t.accent));

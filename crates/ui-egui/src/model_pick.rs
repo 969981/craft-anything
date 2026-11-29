@@ -8,6 +8,7 @@ use crate::theme::Tokens;
 use crate::{CraftApp, Done, widgets};
 use craft_anything_ai::{BackendKind, TestReport};
 use craft_anything_engine::evidence::ToolError;
+use craft_anything_engines::assets::comfyui::{self, ComfyStatus};
 use egui::{Ui, Vec2};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -28,9 +29,6 @@ pub enum Slot {
     Form,
     /// A card that asks for a key, by the AI's name.
     Card(String),
-    /// Settings → Builds: the checkpoints of the ComfyUI server. Its [`Ask`] holds the address in
-    /// `base_url` and an empty key (the kind is not used for it).
-    Comfy,
 }
 
 /// What a list starts on, before the person picks from it.
@@ -185,7 +183,6 @@ pub(crate) fn choice_mut<'a>(app: &'a mut CraftApp, slot: &Slot) -> &'a mut Mode
     match slot {
         Slot::Form => &mut app.server_form.choice,
         Slot::Card(name) => app.card_models.entry(name.clone()).or_default(),
-        Slot::Comfy => &mut app.comfy_form.choice,
     }
 }
 
@@ -230,12 +227,12 @@ pub(crate) fn model_picker(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt
         choice.picked.clone()
     };
     let (mut pick, mut custom) = (None, false);
-    let r = widgets::combo(ui, egui::ComboBox::from_id_salt((&id_salt, "model")).width(combo_w).selected_text(shown), |ui| {
+    let r = widgets::combo(ui, egui::ComboBox::from_id_salt((&id_salt, "model")).width(combo_w).selected_text(shown).truncate(), |ui| {
         if choice.start == Start::Automatic && ui.selectable_label(automatic, tr("Automatic")).clicked() {
             pick = Some(String::new());
         }
         for m in &choice.models {
-            if ui.selectable_label(!choice.custom && *m == choice.picked, m).clicked() {
+            if widgets::menu_item_truncated(ui, !choice.custom && *m == choice.picked, m.as_str()).on_hover_text(m).clicked() {
                 pick = Some(m.clone());
             }
         }
@@ -314,6 +311,7 @@ pub enum TestLine {
 /// and the last Test.
 #[derive(Debug, Clone, Default)]
 pub struct ComfyForm {
+    address: String,
     pub choice: ModelChoice,
     pub test: Option<FormTest>,
 }
@@ -356,14 +354,6 @@ impl CraftApp {
         let choice = choice_mut(self, &slot);
         choice.awaiting = Some(seq);
         choice.error = None;
-        if slot == Slot::Comfy {
-            let (engine, address) = (self.engine.clone(), ask.base_url.unwrap_or_default());
-            self.jobs.spawn(tr("List ComfyUI's checkpoints"), false, move |_| {
-                let result = comfy_check(&engine, &address).map(|v| strings(&v["checkpoints"]));
-                Ok(Done::ModelsListed { slot, seq, result })
-            });
-            return;
-        }
         let hub = self.hub.clone();
         self.jobs.spawn(tr("List an AI's models"), false, move |_| {
             let key = Some(ask.key.clone()).filter(|k| !k.trim().is_empty());
@@ -389,13 +379,13 @@ impl CraftApp {
     /// Ask the ComfyUI server in Settings → Builds for its version, card and checkpoints; the line
     /// beside the Test button shows the answer.
     pub fn test_comfyui(&mut self) {
-        let address = self.settings.assets.comfyui.address.trim().to_string();
+        let Ok(address) = comfyui::clean_address(&self.settings.assets.comfyui.address) else { return };
         self.model_seq = self.model_seq.wrapping_add(1);
         let seq = self.model_seq;
-        self.comfy_form.test = Some(FormTest { seq, signature: comfy_signature(&address), line: TestLine::Running });
-        let engine = self.engine.clone();
+        let signature = comfy_signature(&self.settings.assets.comfyui.address);
+        self.comfy_form.test = Some(FormTest { seq, signature, line: TestLine::Running });
         self.jobs.spawn(tr("Test ComfyUI"), false, move |_| {
-            let result = comfy_check(&engine, &address).map(|v| v["words"].as_str().unwrap_or_default().to_string());
+            let result = comfyui::check(&address);
             Ok(Done::ComfyTested { seq, result })
         });
     }
@@ -419,28 +409,40 @@ pub(crate) fn comfy_signature(address: &str) -> u64 {
     h.finish()
 }
 
-/// What Settings → Builds asks the ComfyUI server for its checkpoints with: only a web address
-/// with a host is worth asking.
-pub(crate) fn comfy_ask(address: &str) -> Option<Ask> {
-    let address = craft_anything_engines::assets::comfyui::clean_address(address).ok()?;
-    Some(Ask { kind: BackendKind::OpenaiCompatible, base_url: Some(address), key: String::new() })
+/// An edited address has no checked checkpoint list. Keep any typed checkpoint and ignore
+/// a late response from the old address.
+pub(crate) fn bind_comfy_address(form: &mut ComfyForm, address: &str) {
+    let address = address.trim();
+    if form.address != address {
+        address.clone_into(&mut form.address);
+        form.test = None;
+        form.choice.reset();
+    }
 }
 
-/// The engine's `assets_comfyui_check` tool, called off the UI thread.
-fn comfy_check(engine: &craft_anything_engine::Engine, address: &str) -> Result<serde_json::Value, ToolError> {
-    let opts = craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Ui);
-    engine.call("assets_comfyui_check", serde_json::json!({"address": address}), opts).map(|o| o.to_json().get("result").cloned().unwrap_or_default())
-}
-
-fn strings(v: &serde_json::Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default()
-}
-
-/// The ComfyUI test finished.
-pub(crate) fn comfy_tested(app: &mut CraftApp, seq: u64, result: Result<String, ToolError>) {
-    if let Some(test) = app.comfy_form.test.as_mut().filter(|t| t.seq == seq) {
+/// Complete the explicit Settings Test. Its reply also supplies the checkpoint selector.
+pub(crate) fn comfy_tested(app: &mut CraftApp, seq: u64, result: Result<ComfyStatus, ToolError>) {
+    let signature = comfy_signature(&app.settings.assets.comfyui.address);
+    let checkpoint = &app.settings.assets.comfyui.checkpoint;
+    let form = &mut app.comfy_form;
+    if let Some(test) = form.test.as_mut().filter(|t| t.seq == seq && t.signature == signature) {
         test.line = match result {
-            Ok(words) => TestLine::Said(words),
+            Ok(status) => {
+                let words = status.words();
+                let choice = &mut form.choice;
+                choice.start = Start::First;
+                if !checkpoint.is_empty() {
+                    if status.checkpoints.contains(checkpoint) {
+                        choice.picked.clone_from(checkpoint);
+                        choice.custom = false;
+                    } else {
+                        choice.typed_model.clone_from(checkpoint);
+                        choice.custom = true;
+                    }
+                }
+                choice.apply(Ok(status.checkpoints));
+                TestLine::Said(words)
+            }
             Err(e) => TestLine::Failed(e.message),
         };
     }

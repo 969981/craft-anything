@@ -3959,6 +3959,54 @@ fn make_says_who_builds_and_a_picked_builder_stays_with_the_project() {
 }
 
 #[test]
+fn make_shows_the_first_enabled_local_server_as_a_preference() {
+    let mut h = harness(|| {
+        let engine = demo::engine(Mode::Beginner, true);
+        engine.session().settings.ai = r#"
+prefer_local_builder = true
+
+[[backends]]
+name = "Codex"
+kind = "agent_cli"
+model = "codex"
+enabled = true
+
+[[backends]]
+name = "Disabled"
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:9/v1"
+model = "test-chat"
+enabled = false
+
+[[backends]]
+name = "Ollama"
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:9/v1"
+model = "test-chat"
+enabled = true
+
+[[backends]]
+name = "LM Studio"
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:9/v1"
+model = "test-chat"
+enabled = true
+"#
+        .parse()
+        .unwrap();
+        let mut app = demo::app(engine);
+        app.refresh_backends();
+        app
+    });
+    assert!(wait(&mut h, |app| app.backends.len() == 4));
+    h.run_steps(2);
+    assert_eq!(h.get_all_by_label("Built by").last().unwrap().value().as_deref(), Some("Automatic (prefers Ollama)"));
+    h.state_mut().state.make.ai = Some("Codex".into());
+    h.run_steps(2);
+    assert_eq!(h.get_all_by_label("Built by").last().unwrap().value().as_deref(), Some("Codex"));
+}
+
+#[test]
 fn a_turned_off_make_choice_says_who_builds_instead() {
     let mut h = harness(|| {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));

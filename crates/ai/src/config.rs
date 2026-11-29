@@ -300,6 +300,9 @@ pub struct Price {
 #[serde(default)]
 pub struct AiConfig {
     pub backends: Vec<BackendEntry>,
+    /// Try configured local model servers first for an unnamed build.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_local_builder: bool,
     /// Role (`lead`, `worker`, `reviewer`, `builder`) → backend name.
     pub roles: BTreeMap<String, String>,
     /// Backends to try in order when one fails before answering.
@@ -354,6 +357,11 @@ impl AiConfig {
 
     pub fn enabled(&self) -> impl Iterator<Item = &BackendEntry> {
         self.backends.iter().filter(|b| b.config.enabled)
+    }
+
+    /// Local model servers to try for an automatic build, in the order they were added.
+    pub fn local_builder_candidates(&self) -> impl Iterator<Item = &BackendEntry> {
+        self.enabled().filter(|b| self.prefer_local_builder && crate::runs_here(&b.config))
     }
 
     /// Add or replace a backend by name.
@@ -566,4 +574,12 @@ mod tests {
         // Maki named by its program runs Maki's own adapter, not `maki <prompt>` (its terminal interface).
         assert_eq!(one("model = \"anthropic/claude-sonnet-4-6\"\ncommand = \"maki\""), ("maki".into(), Some("anthropic/claude-sonnet-4-6".into())));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn local_builder_preference_survives_settings_edits() {
+    let input: toml::Table = "prefer_local_builder = true".parse().unwrap();
+    let saved = AiConfig::from_table(&input).unwrap().to_table().unwrap();
+    assert_eq!(saved.get("prefer_local_builder").and_then(toml::Value::as_bool), Some(true));
 }

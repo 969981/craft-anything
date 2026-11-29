@@ -558,6 +558,8 @@ Owner: open · Status: todo
 The built-in agent loop assumes a capable tool-calling model. Reports #24, #44, #110, #403, #417 and
 #498 say otherwise (#44's backend is a guess; #116 may be the same), and no local model build has
 been run live.
+- [x] With the local builder preference on, choose the first enabled local server that answers
+      on the build worker, and show the first configured candidate on Make (#2460 and #2461)
 - [x] A live local build through Ollama, small target, to Ready or to a clear stop, and note in
       STATUS.md which models it worked with: Ollama 0.40.7 with `qwen2.5-coder:14b` on Windows
       (RTX 5090, 32k context, no prompt cut) stops clearly at "No project to build found in app/

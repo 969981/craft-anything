@@ -313,6 +313,21 @@ pub fn runs_here(c: &BackendConfig) -> bool {
     c.kind == BackendKind::OpenaiCompatible && (over_ssh || c.base_url.as_deref().filter(|b| !b.trim().is_empty()).is_none_or(detect::on_this_network))
 }
 
+/// Open a forward for a configured server over SSH and return its local API address.
+fn model_tunnel(c: &BackendConfig) -> Result<Option<(String, ssh::Tunnel)>, ToolError> {
+    let Some(host) = c.ssh_host.as_deref().filter(|host| !host.trim().is_empty() && c.kind == BackendKind::OpenaiCompatible) else {
+        return Ok(None);
+    };
+    let base = c.base_url.as_deref().filter(|url| !url.trim().is_empty()).unwrap_or("http://127.0.0.1:11434/v1");
+    let after = base.split("://").nth(1).unwrap_or(base);
+    let hostport = after.split('/').next().unwrap_or_default();
+    let path = after.get(hostport.len()..).unwrap_or("/v1");
+    let (remote, port) = hostport.rsplit_once(':').unwrap_or((hostport, "80"));
+    let port = port.parse().map_err(|_| ToolError::invalid(format!("Bad port in {base}")))?;
+    let tunnel = ssh::open_tunnel(host, remote, port)?;
+    Ok(Some((format!("http://127.0.0.1:{}{path}", tunnel.local_port), tunnel)))
+}
+
 fn opencode_go_models_base(base: &str) -> String {
     let base = base.trim_end_matches('/');
     match base.strip_suffix("/openai/v1") {
@@ -1278,6 +1293,23 @@ impl AiHub {
             })
     }
 
+    /// Check for a model server without sending it a prompt. This can open an SSH tunnel.
+    fn local_builder_answers(&self, entry: &BackendEntry) -> bool {
+        let check = || {
+            let c = &entry.config;
+            let forward = model_tunnel(c)?;
+            let base = forward
+                .as_ref()
+                .map(|(url, _)| url.as_str())
+                .or_else(|| c.base_url.as_deref().filter(|url| !url.trim().is_empty()))
+                .unwrap_or("http://127.0.0.1:11434/v1");
+            let key = self.keys.get(&c.name);
+            let models = openai::OpenAi::compatible(&c.name, base, key, &c.model).list_models(Duration::from_secs(8))?;
+            Ok::<_, ToolError>(detect::chat_model(&models).is_some())
+        };
+        check().unwrap_or(false)
+    }
+
     /// Build the model for an API backend (not agent CLIs).
     pub fn build_model(&self, e: &BackendEntry) -> Result<ModelSlot, ToolError> {
         self.build_model_with_key(e, None, true)
@@ -1288,24 +1320,8 @@ impl AiHub {
     fn build_model_with_key(&self, e: &BackendEntry, explicit: Option<String>, stored: bool) -> Result<ModelSlot, ToolError> {
         let c = &e.config;
         let base = c.base_url.as_deref().filter(|b| !b.trim().is_empty());
-        let mut tunnel = None;
-        // Over ssh: forward a local port to the server as seen from the remote host.
-        let tunneled_base = match (&c.ssh_host, c.kind) {
-            (Some(host), BackendKind::OpenaiCompatible) if !host.trim().is_empty() => {
-                let b = base.unwrap_or("http://127.0.0.1:11434/v1");
-                let after = b.split("://").nth(1).unwrap_or(b);
-                let hostport = after.split('/').next().unwrap_or_default();
-                let path = after.get(hostport.len()..).unwrap_or("/v1");
-                let (rh, rp) = hostport.rsplit_once(':').unwrap_or((hostport, "80"));
-                let rp: u16 = rp.parse().map_err(|_| ToolError::invalid(format!("Bad port in {b}")))?;
-                let t = ssh::open_tunnel(host, rh, rp)?;
-                let url = format!("http://127.0.0.1:{}{path}", t.local_port);
-                tunnel = Some(t);
-                Some(url)
-            }
-            _ => None,
-        };
-        let base = tunneled_base.as_deref().or(base);
+        let forward = model_tunnel(c)?;
+        let base = forward.as_ref().map(|(url, _)| url.as_str()).or(base);
         let local = runs_here(c);
         let limit = stream_limit(&e.options);
         let sends_effort = effort_in_use(c, Some(&e.options)).is_some();
@@ -1339,8 +1355,8 @@ impl AiHub {
             }
             BackendKind::AgentCli => return Err(ToolError::invalid(format!("{} is an agent app, not an API backend.", c.name))),
         };
-        let model = match tunnel {
-            Some(t) => Box::new(Tunneled { inner: model, _tunnel: t }) as Box<dyn ChatModel>,
+        let model = match forward {
+            Some((_, t)) => Box::new(Tunneled { inner: model, _tunnel: t }) as Box<dyn ChatModel>,
             None => model,
         };
         let model = match pace::gap(e.options.requests_per_minute) {

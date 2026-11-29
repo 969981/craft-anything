@@ -420,8 +420,10 @@ fn rebuild_start(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
         ws.add_references(&p.pictures)?;
     }
     // A headless start can't show the app's toast: say which AI builds when the saved one is gone.
-    let builder_notice =
-        p.project.as_ref().and_then(|_| super::builder_replacement(&cfg, &ws, p.backend.as_deref()).map(|r| super::replaced_builder_notice(&r.saved, &r.used)));
+    let builder_notice = p
+        .project
+        .as_ref()
+        .and_then(|_| super::builder_replacement_for_start(&cfg, &ws, p.backend.as_deref()).map(|r| super::replaced_builder_notice(&r.saved, &r.used)));
     let mut set = runs.0.lock().unwrap_or_else(PoisonError::into_inner);
     refresh(ctx, &mut set);
     if set.is_busy(&ws.root) {

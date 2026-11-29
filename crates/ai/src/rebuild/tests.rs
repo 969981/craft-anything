@@ -5598,3 +5598,43 @@ fn build_detach_and_api_chat_keep_build_investigations_isolated() {
     );
     assert!(journal_text(&ws_b.investigation_dir()).contains("Keep in project B"), "project B chat writes into B's journal");
 }
+
+#[test]
+fn automatic_build_uses_the_first_local_server_that_answers() {
+    use crate::{AiConfig, BackendConfig, BackendEntry, BackendKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(dir.path(), "Notes", "Build a small page", TargetRef::None).unwrap();
+    let unavailable = crate::tests::serve("503 Service Unavailable", "{}");
+    let answering = crate::tests::serve("200 OK", r#"{"data":[{"id":"test-chat"}]}"#);
+    let mut cfg = AiConfig::from_table(&"prefer_local_builder = true".parse().unwrap()).unwrap();
+    for (name, address) in [("Codex", None), ("Unavailable", Some(unavailable)), ("Answering", Some(answering))] {
+        cfg.upsert(BackendEntry {
+            config: BackendConfig {
+                name: name.into(),
+                kind: if address.is_some() { BackendKind::OpenaiCompatible } else { BackendKind::AgentCli },
+                model: "test-chat".into(),
+                base_url: address,
+                ssh_host: None,
+                enabled: true,
+            },
+            options: Default::default(),
+        });
+    }
+    let mut session = craft_anything_engine::testing::session();
+    session.settings.ai = cfg.to_table().unwrap();
+    let hub = crate::AiHub::new(Arc::new(Engine::new(session)));
+    let mut run = RebuildRun::start(&hub, ws.clone(), RunOptions { clean_room: Some(true), ..Default::default() }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut selected = false;
+    while Instant::now() < deadline {
+        selected |= run.poll().iter().any(|event| matches!(event, RunEvent::Step { text, .. } if text == "Using Answering to build."));
+        if selected || !run.is_running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run.stop();
+    assert!(selected, "the offline server should be skipped before trying the usual default");
+    assert_eq!(Workspace::open(&ws.root).unwrap().manifest.builder, None, "automatic stays unnamed");
+}

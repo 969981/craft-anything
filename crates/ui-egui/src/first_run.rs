@@ -223,6 +223,7 @@ fn kind_icon(k: BackendKind) -> &'static str {
 }
 
 fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
+    const ICON_SIZE: f32 = 40.0;
     let t = Tokens::get(ui.ctx());
     let name = d.suggestion.name.clone();
     let on = app.state.backend.as_ref() == Some(&name);
@@ -234,28 +235,40 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
         .inner_margin(theme::pad::CARD);
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Allocate the translated action first. A long detection reason must never take
-            // the space that makes the action visible and clickable.
-            if on {
-                widgets::pill(ui, "Selected", t.on_accent, t.accent);
-            } else if configured {
-                if widgets::secondary(ui, None, "Use this").clicked() {
-                    app.choose_backend(Some(name.clone()));
-                }
-            } else if !d.needs_key && widgets::primary(ui, "Use this").clicked() {
-                app.add_backend(d.suggestion.clone(), None);
+        // The guide body scrolls: its available height is not a card's header height.
+        let heading_font = theme::semibold(theme::CARD);
+        let reason_font = egui::FontId::proportional(theme::SMALL);
+        let text_height = ui.fonts_mut(|fonts| fonts.row_height(&heading_font) + fonts.row_height(&reason_font));
+        let height = ICON_SIZE.max(text_height + ui.spacing().item_spacing.y).max(theme::ControlSize::Medium.height());
+        let (header, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+        let mut row = ui.new_child(
+            egui::UiBuilder::new().id_salt(("first-run-provider-header", &name)).max_rect(header).layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        row.set_clip_rect(ui.clip_rect().intersect(header));
+        // Allocate the translated action first. A long detection reason must never take
+        // the space that makes the action visible and clickable.
+        if on {
+            widgets::pill(&mut row, "Selected", t.on_accent, t.accent);
+        } else if configured {
+            if widgets::secondary(&mut row, None, "Use this").clicked() {
+                app.choose_backend(Some(name.clone()));
             }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_width(ui.available_width());
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, t.radius, t.raised);
-                icons::paint(ui, rect, kind_icon(d.suggestion.kind), theme::icon::LG, t.accent_ink);
-                ui.vertical(|ui| {
-                    ui.add(egui::Label::new(theme::heading(&name, theme::CARD)).truncate());
-                    ui.add(egui::Label::new(RichText::new(&d.reason).color(t.text_dim).size(theme::SMALL)).truncate()).on_hover_text(d.reason.as_str());
-                });
-            });
+        } else if !d.needs_key && widgets::primary(&mut row, "Use this").clicked() {
+            app.add_backend(d.suggestion.clone(), None);
+        }
+
+        let left = row.available_rect_before_wrap();
+        let mut lead =
+            row.new_child(egui::UiBuilder::new().id_salt("provider-heading").max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        lead.set_clip_rect(row.clip_rect().intersect(left));
+        let (icon, _) = lead.allocate_exact_size(Vec2::splat(ICON_SIZE), egui::Sense::hover());
+        lead.painter().rect_filled(icon, t.radius, t.raised);
+        icons::paint(&lead, icon, kind_icon(d.suggestion.kind), theme::icon::LG, t.accent_ink);
+        #[cfg(test)]
+        lead.ctx().data_mut(|data| data.insert_temp(provider_icon_rect_id(&name), icon));
+        lead.vertical(|ui| {
+            ui.add(egui::Label::new(theme::heading(&name, theme::CARD)).truncate());
+            ui.add(egui::Label::new(RichText::new(&d.reason).color(t.text_dim).size(theme::SMALL)).truncate()).on_hover_text(d.reason.as_str());
         });
         // Hosted API providers accept a pasted key even when the environment already has one, so a
         // different key can be stored without editing environment variables (#1358).
@@ -270,6 +283,11 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
             );
         }
     });
+}
+
+#[cfg(test)]
+fn provider_icon_rect_id(name: &str) -> egui::Id {
+    egui::Id::new(("first-run-provider-icon", name))
 }
 
 fn option_row(ui: &mut Ui, icon: &str, title: &str, sub: &str, on: bool) -> egui::Response {
@@ -437,6 +455,51 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run_steps(2);
         assert!(matches!(h.state().state.first_run, FirstRunStep::Brain));
+    }
+
+    #[test]
+    fn provider_key_cards_keep_a_compact_header_and_the_fixed_footer() {
+        let provider = |name: &str, kind, needs_key| Detected {
+            suggestion: BackendConfig { name: name.to_owned(), kind, model: "fixture-model".to_owned(), base_url: None, ssh_host: None, enabled: true },
+            reason: synthetic_reason(),
+            needs_key,
+        };
+        for (size, scale) in [(egui::vec2(2048.0, 1300.0), 1.0), (egui::vec2(520.0, 720.0), 1.5)] {
+            let mut h = guide(FirstRunStep::Brain, size, scale);
+            let keyed = provider("Gemini", BackendKind::Gemini, true);
+            let ready = provider("Fixture ready provider", BackendKind::Openai, false);
+            let app = h.state_mut();
+            app.state.detect_tab = Some(crate::detect_tabs::DetectTab::Providers);
+            app.state.backend = None;
+            app.backends = vec![ready.suggestion.clone()];
+            app.detected = Some(vec![keyed, ready]);
+            h.run_steps(3);
+
+            let title = h.get_by_label("Gemini").rect();
+            let icon = h.ctx.data(|data| data.get_temp::<egui::Rect>(provider_icon_rect_id("Gemini"))).expect("painted leading icon");
+            let field = h.get_by_label("Gemini key").rect();
+            let next_title = h.get_by_label("Fixture ready provider").rect();
+            let action = tr("Use this");
+            let use_this = h.get_by_label(&action).rect();
+            let next = h.get_by_label("Continue").rect();
+            let back = h.get_by_label("Back").rect();
+
+            assert!(icon.right() < title.left() && (icon.top()..=icon.bottom()).contains(&title.center().y), "{size:?}: icon {icon:?}, title {title:?}");
+            assert!(field.top() >= icon.bottom() && field.top() - title.bottom() < icon.height() * 2.0, "{size:?}: blank gap before key {field:?}");
+            assert!(next_title.top() >= field.bottom() && next_title.top() - field.bottom() < icon.height() * 3.0, "{size:?}: blank gap before next card");
+            assert!(next_title.right() < use_this.left(), "{size:?}: translated action must have its own space");
+            assert!(back.right() < next.left() && (back.center().y - next.center().y).abs() < 1.0);
+
+            h.get_by_label(&action).scroll_to_me();
+            h.run_steps(3);
+            assert_eq!(h.get_by_label("Back").rect(), back, "scrolling the cards must not move Back");
+            assert_eq!(h.get_by_label("Continue").rect(), next, "scrolling the cards must not move Continue");
+            let action_rect = h.get_by_label(&action).rect();
+            assert!(action_rect.bottom() < next.top(), "{size:?}: the provider action stays above the fixed footer");
+            h.get_by_label(&action).click();
+            h.run_steps(3);
+            assert_eq!(h.state().state.backend.as_deref(), Some("Fixture ready provider"));
+        }
     }
 
     #[test]

@@ -409,13 +409,19 @@ mod tests {
         app.backends = vec![selected.suggestion.clone()];
         app.state.backend = Some(selected.suggestion.name.clone());
         app.detected = Some(vec![detected("Fixture harness A"), selected]);
-        Harness::builder()
-            .with_size(size)
-            .with_context_setup(move |ctx| {
-                CraftApp::setup_context(ctx);
-                ctx.set_zoom_factor(zoom);
-            })
-            .build_ui_state(|ui, app| show(app, ui), app)
+        let mut initialized = false;
+        Harness::builder().with_size(size).with_pixels_per_point(zoom).build_ui_state(
+            move |ui, app| {
+                if initialized {
+                    show(app, ui);
+                } else {
+                    CraftApp::setup_context(ui.ctx());
+                    ui.ctx().request_repaint();
+                    initialized = true;
+                }
+            },
+            app,
+        )
     }
 
     #[test]
@@ -453,7 +459,7 @@ mod tests {
 
     #[test]
     fn scaled_guide_stacks_welcome_cards_and_preserves_harness_actions() {
-        let mut h = guide(FirstRunStep::Welcome, egui::vec2(780.0, 1080.0), 1.5);
+        let mut h = guide(FirstRunStep::Welcome, egui::vec2(520.0, 720.0), 1.5);
         h.run_steps(3);
         let simple = h.get_by_label("I'm new to this").rect();
         let experienced = h.get_by_label("Show me everything").rect();

@@ -171,9 +171,9 @@ Ask the agent about this	שאלה לסוכן על כך
 Ask the agent about this target. It cites evidence for every claim.	ניתן לשאול את הסוכן על היעד הזה. הוא מצרף ראיות לכל טענה.
 Ask the agent…	שאלה לסוכן…
 Ask the person	לשאול את המשתמש
-Ask: "How does the % key work?"	שאלו: "איך פועל מקש ה-%?"
-Ask: "Is it safe to run?"	שאלו: "האם בטוח להפעיל את זה?"
-Ask: "What does it send over the internet?"	שאלו: "מה הוא שולח דרך האינטרנט?"
+Ask: "How does the % key work?"	שאלה: "איך פועל מקש ה-%?"
+Ask: "Is it safe to run?"	שאלה: "האם בטוח להפעיל את זה?"
+Ask: "What does it send over the internet?"	שאלה: "מה הוא שולח דרך האינטרנט?"
 Asking for its models…	מבקש את המודלים שלו…
 Asset catalog	קטלוג נכסים
 At most this many rounds of fixes after the first build.	לכל היותר מספר זה של סבבי תיקונים לאחר הבנייה הראשונה.
@@ -1203,8 +1203,8 @@ Waiting for other builds to finish: {n} in line.	ממתין לסיום בניו�
 Waiting: the builder reads it at its next step. Up arrow to edit.	ממתין: הבונה יקרא זאת בצעד הבא שלו. חץ למעלה לעריכה.
 Waiting: the builder reads these at its next step. Up arrow to edit the last.	ממתין: הבונה קורא את אלה בצעד הבא שלו. חץ למעלה לעריכת האחרונה.
 Want answers in plain words?	רוצה תשובות במילים פשוטות?
-Watch a Mac app's calls	עקוב אחר קריאות של אפליקציית Mac
-Watch a page over time	עקוב אחר דף לאורך זמן
+Watch a Mac app's calls	מעקב אחר קריאות של אפליקציית Mac
+Watch a page over time	מעקב אחר דף לאורך זמן
 We didn't find an AI on this computer yet	עדיין לא מצאנו AI במחשב הזה
 We list the web addresses and messages we can see inside it. Watching it live needs your OK first.	אנחנו מציגים את כתובות האינטרנט וההודעות שאפשר לראות בתוכו. צפייה בזמן אמת דורשת קודם את אישורך.
 We only read it; nothing runs. Every answer shows how sure we are.	אנחנו רק קוראים את זה; שום דבר לא רץ. כל תשובה מראה עד כמה אנחנו בטוחים.
@@ -1371,7 +1371,7 @@ your files there are the app, edited in place	הקבצים שלך שם הם הא
 {name} builds what you make; answers come from {brain}.	{name} בונה את התוצרים; התשובות מגיעות מ-{brain}.
 {name} can't be attached: a message takes pictures up to 20 MB.	אי אפשר לצרף את {name}: הודעה מקבלת תמונות עד 20 MB.
 {name} can't be attached: it isn't a PNG, JPEG, GIF or WebP picture.	אי אפשר לצרף את {name}: זו אינה תמונת PNG, JPEG, GIF או WebP.
-{name} can't be kept to only reading, so it isn't asked questions. Ask with Claude Code, or with an AI that has an API key.	אי אפשר להגביל את {name} לקריאה בלבד, ולכן לא מופנות אליו שאלות. שאל עם Claude Code, או עם AI שיש לו מפתח API.
+{name} can't be kept to only reading, so it isn't asked questions. Ask with Claude Code, or with an AI that has an API key.	אי אפשר להגביל את {name} לקריאה בלבד, ולכן לא מופנות אליו שאלות. יש לשאול עם Claude Code, או עם AI שיש לו מפתח API.
 {name} is ready	{name} מוכן
 {name} is ready.	{name} מוכן.
 {name} isn't available yet in this build.	{name} עדיין לא זמין בגרסת הבנייה הזו.

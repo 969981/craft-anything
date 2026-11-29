@@ -328,6 +328,17 @@ only when it's green and a maintainer has fully reviewed it, code as well as wor
 - [x] Limit the decision line above to what was measured (one RX 6900 XT, one driver, one Windows
       build) and say other Radeons and drivers aren't checked (#912 review)
       — claimed: 00xJS, branch docs/r5.2-radeon-idle-scope
+- [x] Without a GPU (a VM over RDP, WARP) every frame cost about 0.3 s on all cores, so moving the
+      mouse or clicking kept the CPU at 100% for as long as it lasted: WARP samples a texture about
+      ten times slower than it loads one (likely, not confirmed inside WARP: wgpu's DX12 sampler
+      heap lookup). egui filters by hand on WARP (patched egui-wgpu in `vendor/egui-wgpu`): 13
+      frames/s on 2.6 cores instead of 2.6 on 5 on one Windows 11 VM (QEMU, 6 vCPUs); other
+      adapters unchanged
+      — claimed: Claude, branch bugfix/r5.2-warp-texture-filtering
+- [ ] Report WARP's sampling cost upstream (egui-wgpu: leave the sampler out of the pipeline when it
+      filters by hand; wgpu: why WARP samples slowly, the sampler heap being the suspect). Drop
+      `vendor/egui-wgpu` only once an upstream fix ships and the before/after WARP measurement in
+      `vendor/egui-wgpu/CRAFT_ANYTHING.md` shows no regression
 - [x] STATUS.md has rows twice, kept by squash merges of PRs that edited the same row: OpenCode
       models and thinking (three copies that disagree about SSH), Claude desktop app without Claude
       Code, Websites as targets, Desktop app and CLI; `docs/opencode.md` has a paragraph twice.
@@ -2235,8 +2246,11 @@ Gaps found while using the app for real projects.
 - [x] A Traditional Chinese README (`README.zh-hant.md`) translated from `README.md` and linked
       from the language switcher in every README
       — claimed: monarchsofchaos004-gif, branch docs/readme-zh-hant; PR #926
-- [ ] macOS: an Edit menu (Undo, Cut, Copy, Paste, Select All). The keys work in text boxes, but
+- [x] macOS: an Edit menu (Undo, Cut, Copy, Paste, Select All). The keys work in text boxes, but
       the system's Edit items need the text box to answer them, so they'd show greyed out today
+      — claimed: rmsff, branch feature/r2.9-edit-menu; PR #2245
+- [ ] macOS: Edit → Paste picked with the mouse pastes text only; a copied picture still pastes
+      into the prompt box with Cmd+V
 - [x] The Advanced console's prompt box starts tall enough to read what's typed (#942)
       — claimed: justinjohn0306, branch bugfix/942-console-input-height
 - [x] A French README (`README.fr.md`) translated from `README.md` and linked from the language
@@ -2533,6 +2547,10 @@ Gaps found while using the app for real projects.
       looked at it (#2434). Esc with nothing focused still goes home, and still closes the palette,
       a dialog or Settings first
       Claimed: ilijachrchev, branch bugfix/2434-esc-in-prompt
+- [x] "Open in the workbench" on a project opens the project's own target (a local app or file) and
+      loads the workbench list in Deep mode; it used to only switch screens, so the workbench showed nothing (#1107)
+      A busy session retries its snapshot on a timer, including when no previous target was open.
+      — claimed: Agapenordev, branch bugfix/r2.9-workbench-opens-project-target
 
 ### R2.10 Pinned builds
 Owner: maintainers · Status: in progress
@@ -2574,7 +2592,16 @@ to the project next.
       and error detail carry the project; UI regressions cover a late estimate, a late error and a
       closed dialog
       — claimed: AlexJoaquimPereira, branch bugfix/r2.10-pin-estimate-project
-- [ ] Opening a pin that's already running brings its window to the front, instead of a message
+- [x] Opening a pin that's already running brings its window to the front, instead of a message
+      (macOS: `window::bring_to_front` asks the system to activate the app with that pid;
+      `brought_to_front` in `project_pin_open`'s result; the sidebar's message stays where it can't)
+      — in PR #2215
+- [ ] Bring a running pin's window to the front on Windows and Linux too (they still show "It's
+      already open"), and for a pin whose window belongs to a child of the process it started
+- [ ] Find a running pin's window without Screen Recording permission: read the window list
+      (`CGWindowListCopyWindowInfo`) by process id, layer and on-screen, which needs no window
+      names, instead of the window library that skips unnamed windows (without the permission
+      macOS 14.8 gives other apps' windows without names, so the pin says "It's already open")
 - [x] How much space pins take in Settings
       — claimed: Afloat16, branch feature/r2.10-pinned-copy-storage
 
@@ -2623,7 +2650,13 @@ Owner: open · Status: todo
 Owner: open · Status: in progress
 - [x] Unity: sounds out (the stored stream, usually FSB5; PCM ones as WAV)
       — claimed: NicolasBohn, branch feature/r3.9-unity-sounds
-- [ ] Unity: crunched textures (DXT1Crunched, DXT5Crunched; two of the games checked use them)
+- [x] Unity: crunched textures (DXT1Crunched, DXT5Crunched; two of the games checked use them)
+      (#2237)
+- [ ] Unity: crunched textures decode through `texture2ddecoder`, whose crunch reader panics on
+      damaged streams. As a stopgap `unity_texture` catches that where panics unwind; where they
+      abort (the web viewer's `web-release` build) crunched textures are reported as not
+      supported. A crunch reader that checks its input (in craft-libs) would remove the catch and
+      that limitation
 - [x] Unity: decode R16 and RG16 texture pixels through the shared bounded PNG export path.
       — claimed: Afloat16, branch feature/r3.9-unity-integer-textures-20261109
       Source `540b4947aa1b`; [format checks](https://github.com/Afloat16/claude-mem/actions/runs/42633003467/job/129213811395) and [compatibility gates](https://github.com/Afloat16/claude-mem/actions/runs/42642583301/job/129247271153) passed.
@@ -2996,6 +3029,8 @@ Owner: open · Status: in progress
       — claimed: Plastic-time, branch bugfix/r3.12-js-app-file-localhost-dot-folders
 - [x] Preserve webpack factory parameter names when direct eval can read them.
       — claimed: Plastic-time, branch bugfix/r3.12-js-eval-param-renaming-1115
+- [x] Decode Swift same-type generic requirements as `A == B` / `A.X == B` instead of rejecting them as unsupported requirement kinds.
+      — claimed: Chr0mium24, branch bugfix/r3.12-swift-demangle-same-type-req
 - [x] Preserve void zero expressions when a with statement can dynamically resolve undefined.
       — claimed: Plastic-time, branch bugfix/r3.12-with-void-1116
 - [x] Keep sequence splitting from introducing JavaScript strict-mode directives.
@@ -4047,6 +4082,10 @@ Owner: open · Status: in progress
       — claimed: FredApps, branch refactor/target-kind-craft-sniff
 - [x] Decode Swift `MS`/`WS`/`…TS` protocol self-conformance symbols: `_$ss5ErrorMS` reads `protocol self-conformance descriptor for Swift.Error`, `_$ss5ErrorWS` reads `protocol self-conformance witness table for Swift.Error`, and `_$ss5ErrorP5_codeSivgTS` reads `protocol self-conformance witness for Swift.Error._code.getter : Swift.Int`.
       — claimed: Chr0mium24, branch bugfix/r3.12-swift-demangle-self-conformance
+- [x] Swift local declarations decode: `L_` reads as a numbered local declaration (`f #1 … in main`), `Ll` as an anonymous file-discriminated one (`main.(in f)`), and `Le` as a related declaration (`related decl 'e' for …`).
+      — claimed: Chr0mium24, branch bugfix/r3.12-swift-demangle-local-decls
+- [x] Decode protocol conformance descriptors whose generic requirements were left as a signature node, and function-typed property descriptors whose empty label-list marker shifted the name, so symbols such as `_$s11TabularData6ColumnVyxGSQAASQRzlMc` now read like `swift-demangle`.
+      — claimed: Chr0mium24, branch bugfix/r3.12-swift-demangle-expected-name-context
 - [x] Swift protocol requirements base descriptors decode. A symbol ending `TL` is the protocol
       requirements base descriptor of the protocol before it, which the demangler reported as an
       unsupported thunk; `_$s7SwiftUI10ShapeStyleTL` is
@@ -4104,6 +4143,9 @@ Owner: open · Status: in progress
 - [x] A Swift mangling ending `Ts<n>` decodes as `generic pre-specialization <...> of ...` instead of `unsupported thunk or specialization`, collecting the generic arguments from the stack (for example `_$sSa12_endMutationyyFyXl_Ts5`).
       — claimed: Chr0mium24, branch bugfix/r3.12-swift-demangle-pre-spec
 
+
+- [x] Swift parameter pack and value pack types decode: `Qp` becomes `repeat …`, a pack-element list becomes `Pack{…}` (including `Pack{}`), and pack element types pass through. Before, all of these were rejected as “unsupported associated type”.
+      — claimed: Chr0mium24, branch bugfix/r3.12-swift-demangle-packs
 ### R3.13 Web inspection correctness
 Owner: open · Status: in progress
 - [x] Decode character references in HTML page titles before returning their displayed text.

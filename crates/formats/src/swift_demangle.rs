@@ -135,6 +135,11 @@ enum N {
         index: u64,
     },
     Builtin(String),
+    /// A pack element type `/* level: L */ each X`.
+    PackElement {
+        level: u64,
+        inner: Box<N>,
+    },
     EmptyList,
     FirstMarker,
     /// Marker pushed by the `HP`/`Hp` conformance reference operator; denotes a
@@ -1331,6 +1336,22 @@ impl<'a> D<'a> {
         self.max_param = Some(self.max_param.map_or(idx, |m| m.max(idx)));
     }
 
+    /// Whether an associated type name is on top of the stack: an identifier, optionally with the
+    /// protocol that declares it above it.
+    fn assoc_name_on_top(&self) -> bool {
+        matches!(self.stack.as_slice(), [.., N::Ident(_)] | [.., N::Ident(_), N::Nominal { kind: 'P', .. }])
+    }
+
+    /// An associated type name, written `Swift.Sequence.Element` when its protocol qualifies it.
+    fn pop_assoc_name(&mut self) -> R<String> {
+        let proto = self.pop_if(|n| matches!(n, N::Nominal { kind: 'P', .. }));
+        let name = self.pop_name()?;
+        Ok(match proto {
+            Some(p) => format!("{}.{name}", path(&p, 0)),
+            None => name,
+        })
+    }
+
     /// The name of a declaration: an identifier, an operator, or a private name built by `LL`.
     fn pop_decl_name(&mut self) -> R<String> {
         match self.pop()? {
@@ -1346,7 +1367,7 @@ impl<'a> D<'a> {
         let discriminator = self.pop_name()?;
         let name = match self.pop()? {
             N::Ident(i) | N::Operator(i) => i,
-            _ => return Err("expected a name".into()),
+            _ => return Err("expected a name (priv)".into()),
         };
         self.push(N::Private(format!("({name} in {discriminator})")))
     }
@@ -1586,6 +1607,27 @@ impl<'a> D<'a> {
             b'K' => self.push(N::Throws),
             b'L' => match self.next()? {
                 b'L' => self.private_name(),
+                // Related declaration: `L` + a related discriminator [a-jA-J],
+                // as in `related decl 'e' for …`.
+                k if matches!(k, b'a'..=b'j' | b'A'..=b'J') => {
+                    let disc = char::from(k);
+                    let name = self.pop_decl_name()?;
+                    self.push(N::Ident(format!("related decl '{disc}' for {name}")))
+                }
+                // Anonymous file-discriminated declaration: `Ll`, as in `main.(in foo)`.
+                b'l' => {
+                    let name = self.pop_decl_name()?;
+                    self.push(N::Ident(format!("(in {name})")))
+                }
+                // Locally-discriminated declaration: `L` + an INDEX, as in
+                // `foo #1 … in …`.
+                k if k == b'_' || k.is_ascii_digit() => {
+                    self.pos -= 1; // back to the start of the INDEX
+                    let idx = self.index()?;
+                    let name = self.pop_decl_name()?;
+                    let n = idx.checked_add(1).ok_or("index overflow")?;
+                    self.push(N::Ident(format!("{name}\u{0}#{n}")))
+                }
                 k => Err(format!("unsupported operator 'L{}'", char::from(k))),
             },
             b'M' => {
@@ -1648,7 +1690,9 @@ impl<'a> D<'a> {
                     return self.push(N::Global { prefix: p.into(), inner: Box::new(proto), suffix: String::new() });
                 }
                 if p.starts_with("protocol conformance") || kind == b'A' {
+                    let sig = self.pop_if(|n| matches!(n, N::Sig { .. }));
                     let conf = self.conformance()?;
+                    let prefix = if let Some(s) = sig.as_ref() { format!("{} {}", p, sig_text(s, self.max_param.unwrap_or(0))) } else { p.to_string() };
                     if kind == b'A'
                         && let N::Conformance { ty, module, .. } = &conf
                         && (!matches!(**module, N::Module(_))
@@ -1656,7 +1700,7 @@ impl<'a> D<'a> {
                     {
                         return Err("associated type descriptor of a non-type or outside a module".into());
                     }
-                    return self.push(N::Global { prefix: p.into(), inner: Box::new(conf), suffix: String::new() });
+                    return self.push(N::Global { prefix, inner: Box::new(conf), suffix: String::new() });
                 }
                 if p.starts_with("protocol self-conformance descriptor") && !matches!(self.stack.last(), Some(N::Nominal { kind: 'P', .. })) {
                     return Err("protocol self-conformance descriptor of a non-protocol".into());
@@ -1721,17 +1765,71 @@ impl<'a> D<'a> {
                         _ => Err("opaque type without its declaration".into()),
                     }
                 }
+                b'p' => {
+                    // Pack expansion type: `type type 'Qp'`. Pattern then count (postfix: count
+                    // was pushed last). The count is checked but not printed.
+                    let _count = self.pop_type()?;
+                    let pattern = self.pop_type()?;
+                    self.push(N::Attributed { text: "repeat ", inner: Box::new(pattern), wrapped: false })
+                }
+                b'P' => {
+                    // Pack type: `pack-element-list 'QP'`. Consume the whole list: an empty
+                    // list, or types collected until the first-element marker, then reversed.
+                    let mut elems = Vec::new();
+                    if self.pop_if(|n| matches!(n, N::EmptyList)).is_none() {
+                        loop {
+                            if elems.len() > 64 {
+                                return Err("too many pack elements".into());
+                            }
+                            let first = self.pop_if(|n| matches!(n, N::FirstMarker)).is_some();
+                            elems.push(self.pop_type()?);
+                            if first {
+                                break;
+                            }
+                        }
+                        elems.reverse();
+                    }
+                    let inner = elems.iter().map(|n| render(n, 0)).collect::<Vec<_>>().join(", ");
+                    if inner.len() + 7 > self.budget {
+                        return Err("symbol expands too much".into());
+                    }
+                    let n = N::Builtin(format!("Pack{{{inner}}}"));
+                    self.budget = self.budget.checked_sub(weight(&n, 0)).ok_or("symbol expands too much")?;
+                    self.push(n)
+                }
+                b'e' => {
+                    let level = self.index()?;
+                    let ty = self.pop_type()?;
+                    self.push(N::PackElement { level, inner: Box::new(ty) })
+                }
                 _ => Err("unsupported associated type".into()),
             },
             b'R' => {
-                let (param, idx) = match self.next()? {
-                    b'z' => ("A".to_string(), 0),
-                    b'_' => ("B".into(), 1),
+                let kind = self.next()?;
+                // `RS` is a same-type requirement whose left operand is
+                // supplied on the stack, not a following parameter marker.
+                if kind == b'S' {
+                    let left = self.pop_type()?;
+                    let right = self.pop_type()?;
+                    if matches!(left, N::Global { .. }) || matches!(right, N::Global { .. }) {
+                        return Err("expected a type".into());
+                    }
+                    let text = format!("{} == {}", render(&left, 0), render(&right, 0));
+                    return self.push(N::Requirement(text));
+                }
+                // A leading `s`/`t`/`T` turns `R` into a same-type
+                // requirement (`A == B` / `A.X == B`); the next byte is then
+                // the parameter marker, as for a conformance requirement.
+                let same_type = matches!(kind, b's' | b't' | b'T');
+                let param_marker = if same_type { self.next()? } else { kind };
+                let (param, depth, idx) = match param_marker {
+                    b'z' => ("A".to_string(), 0, 0),
+                    b'_' => ("B".into(), 0, 1),
                     b'd' => {
                         // Generic type parameter at depth > 0 (`qd…`), as in `Rd…`.
                         let depth = self.index()?.checked_add(1).ok_or("overflow")?;
                         let pidx = self.index()?;
-                        (param_name(depth, pidx), 0)
+                        (param_name(depth, pidx), depth, pidx)
                     }
                     d if d.is_ascii_digit() => {
                         self.pos -= 1;
@@ -1740,13 +1838,56 @@ impl<'a> D<'a> {
                             return Err("requirement index".into());
                         }
                         let i = n.checked_add(2).ok_or("overflow")?;
-                        (param_name(0, i), i)
+                        (param_name(0, i), 0, i)
                     }
                     _ => return Err("unsupported requirement kind".into()),
                 };
-                self.note_param(idx);
+                // Only a depth-0 parameter is one of the signature's own listed parameters.
+                self.note_param(if depth == 0 { idx } else { 0 });
+                let members = if same_type {
+                    let mut ms = Vec::new();
+                    match kind {
+                        b't' => {
+                            if !self.assoc_name_on_top() {
+                                return Err("associated type name for Rt".into());
+                            }
+                            ms.push(self.pop_assoc_name()?);
+                        }
+                        b'T' => {
+                            while self.assoc_name_on_top() || matches!(self.stack.last(), Some(N::FirstMarker)) {
+                                if matches!(self.stack.last(), Some(N::FirstMarker)) {
+                                    let _ = self.stack.pop();
+                                    if !self.assoc_name_on_top() {
+                                        return Err("associated type name for RT".into());
+                                    }
+                                }
+                                ms.push(self.pop_assoc_name()?);
+                            }
+                        }
+                        _ => {}
+                    }
+                    ms.reverse();
+                    if matches!(kind, b't' | b'T') && !ms.is_empty() {
+                        let mut left = N::Param(depth, idx);
+                        for m in &ms {
+                            left = N::Member { base: Box::new(left), name: m.clone() };
+                        }
+                        self.add_sub(&left)?;
+                    }
+                    ms
+                } else {
+                    Vec::new()
+                };
                 let proto = self.pop_type()?;
-                let text = format!("{param}: {}", render(&proto, 0));
+                let text = if same_type {
+                    if members.is_empty() {
+                        format!("{param} == {}", render(&proto, 0))
+                    } else {
+                        format!("{param}.{} == {}", members.join("."), render(&proto, 0))
+                    }
+                } else {
+                    format!("{param}: {}", render(&proto, 0))
+                };
                 self.push(N::Requirement(text))
             }
             b'S' => self.standard(),
@@ -2134,6 +2275,7 @@ impl<'a> D<'a> {
             }
             b'v' => {
                 let ty = self.pop_type()?;
+                let _labels = self.pop_if(|n| matches!(n, N::EmptyList));
                 let name = self.pop_decl_name()?;
                 let ctx = self.pop_context()?;
                 let accessor = self.accessor()?;
@@ -2230,6 +2372,7 @@ fn weight(n: &N, depth: usize) -> usize {
         N::Metatype(x) | N::ExistentialMetatype(x) | N::ReprMetatype(x) | N::Inout(x) | N::Variadic(x) | N::OpaqueDecl(x) => weight(x, d),
         N::OpaqueRef { decl, .. } => weight(decl, d),
         N::Attributed { inner, .. } => weight(inner, d),
+        N::PackElement { inner, .. } => weight(inner, d).saturating_add(1),
         N::ClassBound { class, protos } => protos.iter().fold(weight(class, d), |a, x| a.saturating_add(weight(x, d))),
         N::Member { base, .. } => weight(base, d),
         N::Existential(v) => v.iter().fold(0usize, |a, x| a.saturating_add(weight(x, d))),
@@ -2237,6 +2380,7 @@ fn weight(n: &N, depth: usize) -> usize {
         N::Entity { ctx, ty, .. } => weight(ctx, d).saturating_add(ty.as_ref().map_or(0, |t| weight(t, d))),
         N::Conformance { ty, proto, module } => weight(ty, d).saturating_add(weight(proto, d)).saturating_add(weight(module, d)),
         N::Global { inner, prefix, suffix } => weight(inner, d).saturating_add(prefix.len()).saturating_add(suffix.len()),
+        N::Builtin(t) => t.len(),
         _ => 0,
     };
     kids.saturating_add(1)
@@ -2275,7 +2419,15 @@ fn path(n: &N, depth: usize) -> String {
     }
     match n {
         N::Module(m) | N::Ident(m) => m.clone(),
-        N::Nominal { ctx, name, .. } => format!("{}.{name}", path(ctx, depth + 1)),
+        N::Nominal { ctx, name, .. } => {
+            if name.contains('\u{0}') {
+                format!("{} in {}", name.replace('\u{0}', " "), path(ctx, depth + 1))
+            } else if let Some((Some(inner), local)) = split_local(n, depth) {
+                format!("{inner} in {local}")
+            } else {
+                format!("{}.{name}", path(ctx, depth + 1))
+            }
+        }
         // An extension is printed with its declaring module in parentheses before the extended
         // type, as in `(extension in Foundation):Swift.String.Encoding`.
         N::Extension { module, ty, constraints, list_params } => {
@@ -2297,6 +2449,26 @@ fn path(n: &N, depth: usize) -> String {
         }
         other => render(other, depth + 1),
     }
+}
+
+/// Splits a context that lies inside a local declaration into the part written before ` in ` and
+/// the local declaration written after it, as in `T.U in S #1 in main.outer() -> ()`. The local
+/// declaration itself has nothing before it. `None` when no local declaration is in the chain.
+fn split_local(n: &N, depth: usize) -> Option<(Option<String>, String)> {
+    if depth > MAX_RENDER_DEPTH {
+        return None;
+    }
+    let local = match n {
+        N::Nominal { name, .. } | N::Ident(name) | N::Private(name) | N::Operator(name) => name.contains('\u{0}'),
+        N::Entity { name, .. } => name.as_deref().unwrap_or_default().contains('\u{0}'),
+        _ => false,
+    };
+    if local {
+        return Some((None, path(n, depth + 1)));
+    }
+    let N::Nominal { ctx, name, .. } = n else { return None };
+    let (inner, local) = split_local(ctx, depth + 1)?;
+    Some((Some(inner.map_or_else(|| name.clone(), |i| format!("{i}.{name}"))), local))
 }
 
 /// The argument list of a function type, with `labels`, an entity's argument labels, one per
@@ -2424,6 +2596,7 @@ fn render(n: &N, depth: usize) -> String {
     let d = depth + 1;
     match n {
         N::Ident(s) | N::Private(s) | N::Operator(s) | N::Module(s) | N::Builtin(s) => s.clone(),
+        N::PackElement { level, inner } => format!("/* level: {} */ each {}", level, render(inner, d)),
         N::Nominal { .. } | N::Extension { .. } => path(n, d),
         N::Bound { base, args } => {
             let mut args: Vec<N> = args.clone();
@@ -2485,31 +2658,55 @@ fn render(n: &N, depth: usize) -> String {
             s
         }
         N::Entity { kind, ctx, name, labels, ty, accessor, is_static } => {
-            let c = path(ctx, d);
+            let raw_name = name.clone().unwrap_or_default();
+            // Locally-discriminated declarations (`L…`) mangle with a hidden
+            // marker inserted by the decoder: the name carries one or more `\0`
+            // followed by `#N`. Render them as `prefix name #N … in containing`,
+            // where the containing (type or module) moves after `in `. Repeated
+            // discriminators (`L_` operands) are all decoded, so no NUL leaks.
+            // Kinds that write their context after `of` or `in` keep it whole there.
+            let ctx_follows = matches!(
+                kind,
+                EKind::Closure(..) | EKind::DefaultArg(_) | EKind::VarInit | EKind::PropertyWrapperBackingInitializer | EKind::PropertyWrapperInitFromProjected
+            );
+            let discriminated = raw_name.contains('\u{0}');
+            // Each branch renders the context once. Rendering it a second time at every level
+            // doubles the work for each local declaration nested in another.
+            let (name_str, c, local_containing) = if discriminated {
+                (raw_name.replace('\u{0}', " "), String::new(), Some(path(ctx, d)))
+            } else if ctx_follows {
+                (raw_name, path(ctx, d), None)
+            } else if let Some((inner, local)) = split_local(ctx, d) {
+                (raw_name, inner.unwrap_or_default(), Some(local))
+            } else {
+                (raw_name, path(ctx, d), None)
+            };
+            let sep = if c.is_empty() { "" } else { "." };
+            let sp = if discriminated { " " } else { "" };
             let st = if *is_static { "static " } else { "" };
             let ty_text = |t: &Option<Box<N>>| t.as_ref().map(|t| func_text(t, labels, d)).unwrap_or_default();
             let body = match kind {
-                EKind::Func => format!("{c}.{}{}", name.clone().unwrap_or_default(), ty_text(ty)),
+                EKind::Func => format!("{c}{sep}{}{}{}", name_str, sp, ty_text(ty)),
                 // The allocating name is kept for a class's own initialisers only. In a struct, an
                 // enum, a protocol or any extension, even of a class, it reads `init`.
-                EKind::AllocInit if matches!(ctx.as_ref(), N::Nominal { kind: 'C', .. }) => format!("{c}.__allocating_init{}", ty_text(ty)),
-                EKind::AllocInit | EKind::Init => format!("{c}.init{}", ty_text(ty)),
-                EKind::Deinit => format!("{c}.deinit"),
-                EKind::DeallocDeinit => format!("{c}.__deallocating_deinit"),
-                EKind::IvarDestroyer => format!("{c}.__ivar_destroyer"),
-                EKind::IvarInitializer => format!("{c}.__ivar_initializer"),
+                EKind::AllocInit if matches!(ctx.as_ref(), N::Nominal { kind: 'C', .. }) => format!("{c}{sep}__allocating_init{}{}", sp, ty_text(ty)),
+                EKind::AllocInit | EKind::Init => format!("{c}{sep}init{}{}", sp, ty_text(ty)),
+                EKind::Deinit => format!("{c}{sep}deinit"),
+                EKind::DeallocDeinit => format!("{c}{sep}__deallocating_deinit"),
+                EKind::IvarDestroyer => format!("{c}{sep}__ivar_destroyer"),
+                EKind::IvarInitializer => format!("{c}{sep}__ivar_initializer"),
                 EKind::PropertyWrapperBackingInitializer => format!("property wrapper backing initializer of {c}"),
                 EKind::PropertyWrapperInitFromProjected => format!("property wrapper init from projected value of {c}"),
                 EKind::Var => {
                     let acc = accessor.filter(|a| !a.is_empty()).map(|a| format!(".{a}")).unwrap_or_default();
-                    format!("{c}.{}{acc} : {}", name.clone().unwrap_or_default(), ty.as_ref().map(|t| render(t, d)).unwrap_or_default())
+                    format!("{c}{sep}{}{acc} : {}", name_str, ty.as_ref().map(|t| render(t, d)).unwrap_or_default())
                 }
                 // With an accessor the accessor comes right after `subscript` and the type follows
                 // a colon, as for a variable: `X.subscript.getter : (Swift.Int) -> A`. Without one
                 // (a property descriptor) the type is written straight after: `X.subscript(Swift.Int) -> A`.
                 EKind::Subscript => match accessor.filter(|a| !a.is_empty()) {
-                    Some(a) => format!("{c}.subscript.{a} : {}", ty_text(ty)),
-                    None => format!("{c}.subscript{}", ty_text(ty)),
+                    Some(a) => format!("{c}{sep}subscript.{a} : {}", ty_text(ty)),
+                    None => format!("{c}{sep}subscript{}", ty_text(ty)),
                 },
                 EKind::Closure(i, explicit) => {
                     format!(
@@ -2522,7 +2719,11 @@ fn render(n: &N, depth: usize) -> String {
                 EKind::DefaultArg(i) => format!("default argument {i} of {c}"),
                 EKind::VarInit => format!("variable initialization expression of {c}"),
             };
-            format!("{st}{body}")
+            let out = format!("{st}{body}");
+            match local_containing {
+                Some(cont) => format!("{out} in {cont}"),
+                None => out,
+            }
         }
     }
 }

@@ -83,6 +83,21 @@ static RETRY_IN_SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 #[cfg(any(target_os = "linux", test))]
 mod linux_gpu;
 
+/// Find the first positional target, respecting the end-of-options boundary. The Launcher
+/// can supply filenames that look like options after its delimiter.
+fn startup_target(args: &[String]) -> Option<PathBuf> {
+    let mut literal = false;
+    for arg in args {
+        if literal || !arg.starts_with('-') {
+            return Some(PathBuf::from(arg));
+        }
+        if arg == "--" {
+            literal = true;
+        }
+    }
+    None
+}
+
 /// Opens the window on the engine and AI hub (a path on the command line opens as the first
 /// target); if the window can't start, says why and where its log is.
 fn main() -> eframe::Result {
@@ -101,12 +116,12 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<String> = launch_args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    if !is_nightly && args.iter().any(|a| a == "--version" || a == "-V") {
+    if !is_nightly && args.iter().take_while(|a| *a != "--").any(|a| a == "--version" || a == "-V") {
         println!("craft-anything {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     // A path on the command line (or from "Open with…") opens as the first target.
-    let open: Option<PathBuf> = args.iter().find(|a| !a.starts_with('-')).map(PathBuf::from);
+    let open: Option<PathBuf> = startup_target(&args);
     // The window app has no console: what goes wrong before (or instead of) a window is kept in
     // desktop.log beside the settings, so a start that shows nothing leaves a trace.
     log_to_file();
@@ -524,6 +539,16 @@ fn log_to_file() {
 mod graphics_tests {
     use super::*;
     use eframe::wgpu::Dx12Compiler;
+
+    #[test]
+    fn startup_target_preserves_option_looking_filenames_after_a_delimiter() {
+        let target = |words: &[&str]| startup_target(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        assert_eq!(target(&["--", "--report.txt"]), Some(PathBuf::from("--report.txt")));
+        assert_eq!(target(&["report.txt", "--", "-V"]), Some(PathBuf::from("report.txt")));
+        assert_eq!(target(&["--", "--"]), Some(PathBuf::from("--")));
+        assert_eq!(target(&["--"]), None);
+        assert_eq!(target(&["--other", "report.txt"]), Some(PathBuf::from("report.txt")));
+    }
 
     /// A panic before the window showed becomes the error the start-failure dialog shows: wgpu's
     /// own message when there is one (`panic!` with a literal or a formatted string).

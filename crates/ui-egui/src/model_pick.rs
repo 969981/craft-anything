@@ -228,12 +228,13 @@ pub(crate) fn model_picker(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt
         .icon(widgets::combo_icon)
         .width(combo_w)
         .selected_text(egui::RichText::new(shown).size(crate::theme::CAPTION + 1.0))
+        .truncate()
         .show_ui(ui, |ui| {
             if choice.start == Start::Automatic && ui.selectable_label(automatic, tr("Automatic")).clicked() {
                 pick = Some(String::new());
             }
             for m in &choice.models {
-                if ui.selectable_label(!choice.custom && *m == choice.picked, m).clicked() {
+                if widgets::menu_item_truncated(ui, !choice.custom && *m == choice.picked, m.as_str()).on_hover_text(m).clicked() {
                     pick = Some(m.clone());
                 }
             }

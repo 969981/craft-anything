@@ -570,10 +570,11 @@ impl Server {
     fn clean_room_refusal(&self, name: &str) -> Option<ToolError> {
         let registry = self.engine.registry();
         let spec = registry.get(name).or_else(|| registry.canonical(name).and_then(|id| registry.get(id)))?;
-        if !self.engine.session().clean_room() || craft_anything_engine::clean_room::allows(spec.id) {
+        let session = self.engine.session();
+        if !session.clean_room() || craft_anything_engine::clean_room::allows(spec.id) {
             return None;
         }
-        let unavailable = self.engine.availability(spec, &self.engine.session());
+        let unavailable = self.engine.availability(spec, &session);
         Some(
             ToolError::new(ErrorCode::FeatureMissing, unavailable.reason.unwrap_or_default())
                 .with_remediation(unavailable.remediation.unwrap_or_default())

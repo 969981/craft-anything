@@ -24,8 +24,12 @@ pub struct PromptBox<'a> {
     /// The accessible name, and the id of the text field.
     pub name: &'a str,
     pub hint: String,
-    /// Visible text rows: (at least, at most before it scrolls).
-    pub rows: (usize, usize),
+    /// The number of rows visible in an empty editor.
+    pub min_rows: usize,
+    pub viewport_height: ViewportHeight,
+    /// Space a docked composer can spare after accounting for its other controls.
+    /// The viewport still reserves `min_rows` and the editor's padding if this space is smaller.
+    pub text_height_limit: Option<f32>,
     /// The paperclip's tooltip; `None` hides it (no attachments here).
     pub attach: Option<&'a str>,
     /// A small picture of each attachment, in order, once it's decoded (`CraftApp::previews`).
@@ -41,6 +45,14 @@ pub struct PromptBox<'a> {
     /// Earlier prompts, oldest first, for Up and Down; read only when a key asks for them.
     pub history: Option<&'a dyn Fn() -> Vec<Prompt>>,
     pub font_size: f32,
+}
+
+/// How much text the editor can show before it scrolls.
+pub enum ViewportHeight {
+    /// Docked in a scrollable region. Size against the full pane above that region.
+    Pane(f32),
+    PaneWithRowFloor(usize),
+    Rows(usize),
 }
 
 /// Going through earlier prompts: how far back (0 is what was being typed), and what the box
@@ -116,6 +128,8 @@ fn browse(ui: &mut Ui, id: egui::Id, text: &mut String, attachments: &[PathBuf],
 /// What the person did with it this frame.
 #[derive(Default)]
 pub struct PromptOut {
+    /// The height the text viewport actually used, excluding the rest of the box.
+    pub text_height: f32,
     /// Send was pressed (button or Enter) with something to send.
     pub send: bool,
     pub attach: bool,
@@ -136,9 +150,11 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
     let mut out = PromptOut::default();
     let id = ui.make_persistent_id(("prompt-box", b.name));
     let focused = ui.memory(|m| m.has_focus(id));
-    let stroke = egui::Stroke::new(1.0, if focused { t.text_faint } else { t.field_border });
+    // The edge firms up as the box is typed in, eased like every other state.
+    let how = ui.ctx().animate_bool_with_time(id.with("focus-edge"), focused, widgets::FOCUS_FADE);
+    let stroke = egui::Stroke::new(1.0, crate::theme::mix(t.card_border, t.field_border, how));
     let frame = egui::Frame::new()
-        .fill(t.card)
+        .fill(t.field)
         .stroke(stroke)
         .corner_radius(t.r_lg())
         .shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: t.shadow })
@@ -167,7 +183,9 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                                 let x = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-26.0, 4.0), egui::Vec2::splat(22.0));
                                 ui.painter().circle_filled(x.center(), 10.0, t.card);
                                 // A child of its own, so the row's next tile isn't placed after it.
-                                if icons::button(&mut ui.new_child(egui::UiBuilder::new().max_rect(x)), "x", 22.0, false, &remove).clicked() {
+                                if icons::button(&mut ui.new_child(egui::UiBuilder::new().max_rect(x)), "x", theme::ControlSize::Small, false, &remove)
+                                    .clicked()
+                                {
                                     out.remove = Some(i);
                                 }
                             }
@@ -180,9 +198,9 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                                     .inner_margin(Margin { left: 8, right: 2, top: 2, bottom: 2 })
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            icons::show(ui, "paperclip", 13.0, t.icon);
+                                            icons::show(ui, "paperclip", theme::icon::SM, t.icon);
                                             ui.add(egui::Label::new(RichText::new(&name).size(theme::SMALL)).truncate()).on_hover_text(p.display().to_string());
-                                            if icons::button(ui, "x", 24.0, false, &remove).clicked() {
+                                            if icons::button(ui, "x", theme::ControlSize::Small, false, &remove).clicked() {
                                                 out.remove = Some(i);
                                             }
                                         });
@@ -191,9 +209,10 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                         }
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(theme::space::SM);
             }
-            let line = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(b.font_size)));
+            let font = egui::FontId::proportional(b.font_size);
+            let line = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
             // Up at the very start (or in an empty box) takes back the last waiting message; it's
             // consumed before the field sees it, and anywhere else Up moves the cursor as usual.
             // The caller fills the text in after this frame; the cursor goes to its end on the next.
@@ -221,16 +240,19 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
             // No "more below" fade: the frame after each keystroke the scroll area briefly
             // measures a few points of overflow, and the fade blinked over the line being typed.
             ui.spacing_mut().scroll.fade.strength = 0.0;
-            let tallest = tallest_text(line, b.rows.1, ui.ctx().content_rect().height());
-            egui::ScrollArea::vertical().id_salt(id.with("scroll")).max_height(tallest + 4.0).stick_to_bottom(true).show(ui, |ui| {
+            let height = text_viewport_height(line, b.min_rows, ui.clip_rect().height(), b.viewport_height, b.text_height_limit);
+            // The feed leaves the box only as much room as it used last frame. Allow the scroll
+            // area to claim more than that as the draft grows. It still shrinks to fit short drafts.
+            let editor = egui::ScrollArea::vertical().id_salt(id.with("scroll")).min_scrolled_height(height).max_height(height).stick_to_bottom(true);
+            let viewport = editor.show(ui, |ui| {
                 let r = ui.add(
                     egui::TextEdit::multiline(text)
                         .id(id)
                         .hint_text(&b.hint)
                         .frame(egui::Frame::NONE)
-                        .desired_rows(b.rows.0)
+                        .desired_rows(b.min_rows)
                         .desired_width(f32::INFINITY)
-                        .font(egui::FontId::proportional(b.font_size))
+                        .font(font)
                         // Enter sends; Shift+Enter starts a new line.
                         .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)))
                         .event_filter(egui::EventFilter {
@@ -240,11 +262,14 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                             ..egui::EventFilter::default()
                         }),
                 );
+                widgets::frameless_field(&r);
                 widgets::named(r.clone(), b.name);
                 if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) && !text.trim().is_empty() {
                     out.send = true;
                 }
             });
+            // egui returns the viewport before auto-shrink applies the content height.
+            out.text_height = viewport.content_size.y.min(viewport.inner_rect.height());
             // A paste of a picture never reaches the text field: it's attached instead, when the box
             // has the focus or nothing else does.
             let pasted = b.attach.is_some() && crate::paste::picture_wanted(ui.ctx());
@@ -255,10 +280,10 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
             if text.trim_start().starts_with('/') && !text.trim().contains(' ') {
                 ui.label(RichText::new(format!("{} {}", tr("Commands:"), crate::slash::names())).size(theme::CAPTION).color(t.text_faint));
             }
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             ui.horizontal(|ui| {
                 if let Some(tip) = b.attach
-                    && icons::button(ui, "paperclip", 30.0, false, tip).clicked()
+                    && icons::button(ui, "paperclip", theme::ControlSize::Medium, false, tip).clicked()
                 {
                     out.attach = true;
                 }
@@ -306,10 +331,19 @@ fn fit(size: egui::Vec2, max: egui::Vec2) -> egui::Vec2 {
     size * (max.x / size.x).min(max.y / size.y)
 }
 
-/// How tall the text may grow before it scrolls: the box's own limit of `rows` lines, or
-/// two-fifths of a taller window, so a long prompt shows more of itself there (#473).
-fn tallest_text(line: f32, rows: usize, window: f32) -> f32 {
-    (line * rows as f32).max(window * 0.4)
+/// Keep the empty editor and its padding visible when other controls need the space.
+fn text_viewport_height(line: f32, min_rows: usize, pane_height: f32, height: ViewportHeight, limit: Option<f32>) -> f32 {
+    let cap = match height {
+        ViewportHeight::Pane(full_height) => (full_height * 0.4).max(theme::PROMPT_VIEWPORT_FLOOR),
+        ViewportHeight::PaneWithRowFloor(rows) => tallest_text(line, rows, pane_height) + 4.0,
+        ViewportHeight::Rows(rows) => line * rows as f32 + 4.0,
+    };
+    cap.min(limit.unwrap_or(f32::INFINITY)).max(line * min_rows as f32 + 4.0)
+}
+
+/// A long draft shows more of itself in a tall pane (#473).
+fn tallest_text(line: f32, rows: usize, pane_height: f32) -> f32 {
+    (line * rows as f32).max(pane_height * 0.4)
 }
 
 /// What Tab would complete the box to, when it starts with a partial command name. Only the
@@ -360,7 +394,7 @@ fn send_button(ui: &mut Ui, ready: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::click());
     let fill = if ready { crate::theme::mix(t.accent, t.accent_hover, widgets::hover_t(ui, &resp)) } else { t.raised };
     ui.painter().rect_filled(rect, t.radius, fill);
-    icons::paint(ui, rect, "send", 16.0, if ready { t.on_accent } else { t.text_faint });
+    icons::paint(ui, rect, "send", theme::icon::MD, if ready { t.on_accent } else { t.text_faint });
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr("Send (Enter)")));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Send (Enter)"))
@@ -395,12 +429,60 @@ pub fn with_attachments(text: &str, files: &[PathBuf], root: &std::path::Path) -
 mod tests {
     use super::*;
 
-    /// #473: eight lines at most, whatever the window, left most of a detailed prompt out of view.
     #[test]
     fn a_long_prompt_shows_more_of_itself_in_a_tall_window() {
         assert_eq!(tallest_text(20.0, 8, 300.0), 160.0, "a small window keeps the box's own limit");
         assert_eq!(tallest_text(20.0, 8, 1400.0), 560.0, "a tall one shows up to two-fifths of it");
         assert_eq!(tallest_text(20.0, 30, 1000.0), 600.0, "a box allowed more keeps it");
+        assert_eq!(text_viewport_height(20.0, 2, 300.0, ViewportHeight::Pane(300.0), None), 208.0);
+        assert_eq!(text_viewport_height(20.0, 2, 300.0, ViewportHeight::Pane(1400.0), None), 560.0);
+        assert_eq!(text_viewport_height(20.0, 2, 500.0, ViewportHeight::Pane(500.0), Some(90.0)), 90.0);
+    }
+
+    #[test]
+    fn an_explicit_height_limit_still_leaves_room_for_the_minimum_rows() {
+        assert_eq!(text_viewport_height(20.0, 2, 500.0, ViewportHeight::Pane(500.0), Some(10.0)), 44.0);
+    }
+
+    #[test]
+    fn reported_text_height_matches_the_space_the_prompt_uses() {
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (text, text_height, box_height): &mut (String, f32, f32)| {
+                let response = ui.scope(|ui| {
+                    show(
+                        ui,
+                        text,
+                        &[],
+                        PromptBox {
+                            name: "Box",
+                            hint: String::new(),
+                            min_rows: 2,
+                            viewport_height: ViewportHeight::Pane(500.0),
+                            text_height_limit: Some(90.0),
+                            attach: None,
+                            previews: &[],
+                            stop_button: None,
+                            stopping: false,
+                            send: true,
+                            recall: false,
+                            history: None,
+                            font_size: 14.0,
+                        },
+                    )
+                });
+                *text_height = response.inner.text_height;
+                *box_height = response.response.rect.height();
+            },
+            (String::from("A short draft"), 0.0, 0.0),
+        );
+        h.run();
+        let (_, short_text, short_box) = *h.state();
+        h.state_mut().0 = ["A line"; 20].join("\n");
+        h.run();
+        let (_, long_text, long_box) = *h.state();
+        assert!((long_text - 90.0).abs() < 0.5, "the long draft reaches the limit: {long_text}");
+        assert!(long_box > short_box, "the box grows for a longer draft");
+        assert!(((long_text - short_text) - (long_box - short_box)).abs() < 0.5, "the reported text height grows with the box");
     }
 
     #[test]
@@ -446,7 +528,9 @@ mod tests {
                 let b = PromptBox {
                     name: "Box",
                     hint: String::new(),
-                    rows: (1, 4),
+                    min_rows: 1,
+                    viewport_height: ViewportHeight::PaneWithRowFloor(4),
+                    text_height_limit: None,
                     attach: Some("Attach"),
                     previews: &previews,
                     stop_button: None,
@@ -503,7 +587,9 @@ mod tests {
                     let b = PromptBox {
                         name: "Ask for a change",
                         hint: String::new(),
-                        rows: (1, 8),
+                        min_rows: 1,
+                        viewport_height: ViewportHeight::PaneWithRowFloor(8),
+                        text_height_limit: None,
                         attach: None,
                         previews: &[],
                         stop_button: Some("Pause"),

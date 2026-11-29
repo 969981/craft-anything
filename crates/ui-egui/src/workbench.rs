@@ -1092,6 +1092,7 @@ mod tests {
         app.view_dirty = false;
         app.ensure_rail_loaded();
         assert!(app.state.lists.contains_key(&RailKind::Classes));
+    }
 
     /// A narrow strip shows only icons; the focused tab shows its title without the pointer on it.
     #[test]

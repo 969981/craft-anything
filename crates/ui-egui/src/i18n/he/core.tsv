@@ -599,7 +599,7 @@ For example: add a dark mode	לדוגמה: הוספת מצב כהה
 Pick your project's folder first.	יש לבחור תחילה את תיקיית הפרויקט.
 Pick your project's folder	בחירת תיקיית הפרויקט
 That folder is empty. Pick the folder your project's files are in.	תיקייה זו ריקה. יש לבחור את התיקייה שבה נמצאים קובצי הפרויקט.
-Keep going without asking	המשך ללא בקשת אישור
+Keep going without asking	המשך עבודה ללא בקשת אישור
 Keep it	להשאיר
 Keep it in the sidebar to open any time, whatever later builds change.	שמירה בסרגל הצד לפתיחה בכל עת, ללא קשר למה שבניות מאוחרות יותר ישנו.
 Keep the build as it is and stop offering to carry on.	השארת הבנייה כפי שהיא והפסקת ההצעה להמשיך.
@@ -744,7 +744,6 @@ Not now	לא עכשיו
 Nothing allowed yet.	עדיין לא אושרה אף פעולה.
 Nothing can build yet: install Claude Code (and sign in to it once), or add an AI with an API key below.	עדיין אי אפשר לבנות דבר: יש להתקין את Claude Code (ולהתחבר אליו פעם אחת), או להוסיף AI עם מפתח API למטה.
 Nothing found	לא נמצא דבר
-Nothing found yet. We look for API keys, local model servers (Ollama, LM Studio) and agent apps you already have. One on another port or computer can be added by its address below.	עדיין לא נמצא דבר. אנחנו מחפשים מפתחות API, שרתי מודלים מקומיים (Ollama, LM Studio) ואפליקציות סוכנים שכבר קיימות אצלך. שרת בפורט אחר או במחשב אחר אפשר להוסיף לפי הכתובת שלו למטה.
 Nothing inside it is read.	שום דבר מתוכו אינו נקרא.
 Nothing inside it is read; Craft Anything works from what you can see. Your version gets its own art.	שום דבר מתוכו אינו נקרא; Craft Anything עובדת מתוך מה שאפשר לראות. הגרסה שלך מקבלת גרפיקה משלה.
 Nothing inside the original is read: not its code, files or page source. Craft Anything works from what you can see: pictures, the page as a visitor sees it, and watching it run.	שום דבר מתוך המקור אינו נקרא: לא הקוד שלו, לא הקבצים ולא קוד המקור של הדף. Craft Anything עובדת מתוך מה שאפשר לראות: תמונות, הדף כפי שמבקר רואה אותו, וצפייה בו בזמן ריצה.
@@ -757,7 +756,6 @@ Nothing open yet	עדיין שום דבר לא פתוח
 Nothing selected	לא נבחר דבר
 Nothing to show	אין מה להציג
 Nothing uses it until it's on again; it keeps its key.	שום דבר לא משתמש בו עד שיופעל מחדש; המפתח שלו נשמר.
-Nothing — start fresh	כלום — להתחיל מחדש
 Now	עכשיו
 Now: {what} ({time})	עכשיו: {what} ({time})
 Objective-C classes	מחלקות Objective-C
@@ -1036,7 +1034,6 @@ Show the folder	הצגת התיקייה
 Show the ones that are met	הצגת הדרישות שמתקיימות
 Show the sidebar	הצגת סרגל הצד
 Show the welcome again	הצגת מסך הפתיחה שוב
-Showing	מוצג
 Sign in and add the Unity Editor	התחברות והוספת Unity Editor
 Sign in and install Unreal Engine	התחברות והתקנת Unreal Engine
 Simple	פשוט
@@ -1295,7 +1292,6 @@ Write the brief	כתיבת התדריך
 Write the handoff	כתיבת המסירה
 Wrote {what} to {}	נכתב {what} אל {}
 You answered: {a}	ענית: {a}
-You can add a Claude, ChatGPT or OpenRouter key, a local model (Ollama, LM Studio) or an agent you already use, later in Settings → AI.	ניתן להוסיף בהמשך מפתח של Claude, ChatGPT או OpenRouter, מודל מקומי (Ollama, LM Studio) או סוכן קיים, תחת הגדרות → AI.
 You chose:	בחרת:
 You're all set	הכול מוכן
 Your app is ready	האפליקציה שלך מוכנה
@@ -1413,7 +1409,6 @@ your files there are the app, edited in place	הקבצים שלך שם הם הא
 {}: {state}	{}: {state}
 {}h {:02}m	{} שע' {:02} דק'
 {}m {:02}s	{} דק' {:02} שנ'
-— use the filter to find the rest.	— ניתן להשתמש במסנן כדי למצוא את השאר.
 … {n} more	… עוד {n}
 … {n} older	… {n} ישנים יותר
 … {} more	… עוד {}
@@ -1507,3 +1502,48 @@ Ghidra is analysing the original. Pausing doesn't stop it, so nothing is lost.	G
 Stop the analysis	עצירת הניתוח
 Ghidra stays off for this project until your next request, which starts it again from the beginning. Until then, decompiling uses the built-in engine.	Ghidra נשארת כבויה עבור פרויקט זה עד לבקשה הבאה, שמתחילה אותה מחדש מההתחלה. עד אז, הדקומפילציה משתמשת במנוע המובנה.
 Stop Ghidra's analysis	עצירת הניתוח של Ghidra
+Start fresh	התחלה מחדש
+Showing {n}. Use the filter to find the rest.	מוצגים {n}. יש להשתמש במסנן כדי למצוא את השאר.
+Custom endpoint	נקודת קצה מותאמת
+Custom LLM endpoint	נקודת קצה מותאמת של LLM
+Any engine that speaks the OpenAI API, such as llama.cpp, or a hosted service with its key.	כל מנוע התומך ב-OpenAI API, כגון llama.cpp, או שירות מתארח עם המפתח שלו.
+Service	שירות
+Name	שם
+Address	כתובת
+e.g. Home server	לדוגמה, שרת ביתי
+e.g. http://192.168.1.20:8080/v1	לדוגמה, http://192.168.1.20:8080/v1
+if it needs one	אם נדרש
+model name	שם מודל
+Custom model	מודל מותאם
+Custom model or alias…	מודל או כינוי מותאם…
+Looking for models…	מחפש מודלים…
+{n} models found	נמצאו {n} מודלים
+1 model found	נמצא מודל 1
+It lists no models yet.	עדיין לא מופיעים בו מודלים.
+Testing… a model that isn't loaded yet can take a minute	בודק… מודל שעדיין אינו טעון עלול לקחת דקה
+Answered in {seconds} s	נענה תוך {seconds} שניות
+Answered in {seconds} s: {reply}	נענה תוך {seconds} שניות: {reply}
+Installed: {reply}	מותקן: {reply}
+Test	בדיקה
+Testing…	בודק…
+Test an AI	בדיקת AI
+Anthropic API	Anthropic API
+OpenAI API	OpenAI API
+OpenRouter	OpenRouter
+Gemini API	Gemini API
+Coding agent	סוכן תכנות
+Nothing found yet. We look for API keys, local model servers (llama.cpp, LM Studio) and agent apps you already have. One on another port or computer can be added on the Custom endpoint tab.	לא נמצא דבר עדיין. אנו מחפשים מפתחות API, שרתי מודלים מקומיים (llama.cpp, LM Studio) ויישומי סוכנים שכבר מותקנים. ניתן להוסיף שרת בפורט או במחשב אחר בלשונית נקודת קצה מותאמת.
+You can add a Claude, ChatGPT or OpenRouter key, a local model (llama.cpp, LM Studio) or an agent you already use, later in Settings → AI. A server by its address goes on the Custom endpoint tab.	ניתן להוסיף מפתח של Claude, ChatGPT או OpenRouter, מודל מקומי (llama.cpp, LM Studio) או סוכן קיים בהמשך תחת הגדרות → AI. שרת לפי כתובת נוסף בלשונית נקודת קצה מותאמת.
+Checkpoint	נקודת ביקורת (Checkpoint)
+Workflow	תהליך עבודה
+ComfyUI address	כתובת ComfyUI
+ComfyUI workflow	תהליך עבודה של ComfyUI
+e.g. http://192.168.1.20:8188	לדוגמה, http://192.168.1.20:8188
+API-format workflow JSON, optional	קובץ JSON של תהליך עבודה בפורמט API, אופציונלי
+on your server	בשרת שלך
+No key needed; pictures are made on your server.	לא נדרש מפתח; תמונות נוצרות בשרת שלך.
+Test ComfyUI	בדיקת ComfyUI
+Looking for checkpoints…	מחפש נקודות ביקורת…
+{n} checkpoints found	נמצאו {n} נקודות ביקורת
+1 checkpoint found	נמצאה נקודת ביקורת 1
+Needs a ComfyUI address and checkpoint in Settings → Builds. Until then the game is built without them.	נדרשות כתובת ComfyUI ונקודת ביקורת תחת הגדרות → בנייה. עד אז המשחק נבנה בלעדיהן.

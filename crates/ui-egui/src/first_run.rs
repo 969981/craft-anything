@@ -1,7 +1,7 @@
 //! First run: Welcome → Who builds (and answers) → Purpose → Done. Four short screens, all
 //! skippable. Making something needs a builder, so that's what the AI step sets up first.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::state::FirstRunStep;
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, icons, widgets};
@@ -48,9 +48,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
 
 fn show_footer(app: &mut CraftApp, ui: &mut Ui, footer: egui::Rect, step: FirstRunStep) {
     let t = Tokens::get(ui.ctx());
-    let track = egui::Rect::from_min_size(egui::pos2(footer.left(), footer.bottom() - 2.0), Vec2::new(footer.width(), 2.0));
-    ui.painter().rect_filled(track, 0.0, t.separator);
-    ui.painter().rect_filled(egui::Rect::from_min_size(track.min, Vec2::new(track.width() * (step.index() + 1) as f32 / 4.0, track.height())), 0.0, t.accent);
+    let separator = egui::Rect::from_min_size(footer.min, egui::vec2(footer.width(), ui.ctx().pixels_per_point().recip()));
+    ui.painter().rect_filled(separator, 0.0, t.separator);
     let row = footer.shrink2(egui::vec2(theme::space::LG.min(footer.width() / 4.0), theme::space::XS.min(footer.height() / 2.0)));
     let (mut progress_left, mut progress_right) = (row.left(), row.right());
     let navigation = match step {
@@ -73,14 +72,31 @@ fn show_footer(app: &mut CraftApp, ui: &mut Ui, footer: egui::Rect, step: FirstR
         }
     }
 
-    // Keep the status centred, but don't let it overlap the footer actions at narrow widths.
+    // The progress pips and label use only the space left by the fixed buttons.
     let names = ["Welcome", "AI", "Purpose", "Ready"];
     let label = format!("{:02} / 04   {}", step.index() + 1, tr(names[step.index()]));
-    let g = widgets::label_galley(ui, &label, theme::LABEL, t.text_dim);
-    let rect = egui::Rect::from_center_size(row.center(), g.size());
-    if rect.left() >= progress_left && rect.right() <= progress_right {
-        ui.painter().galley_with_override_text_color(rect.min, g, t.text_dim);
+    let galley = widgets::label_galley(ui, &label, theme::LABEL, t.text_dim);
+    let fits = |width: f32| row.center().x - width / 2.0 >= progress_left && row.center().x + width / 2.0 <= progress_right;
+    if !fits(galley.size().x) {
+        return;
     }
+    let bar = egui::vec2(theme::ControlSize::Small.height(), theme::space::XS);
+    let gap = theme::space::XS;
+    let bars_width = names.len() as f32 * (bar.x + gap) - gap;
+    let mut center = row.center();
+    if fits(bars_width) {
+        let top = center.y - (bar.y + gap + galley.size().y) / 2.0;
+        let start = center.x - bars_width / 2.0;
+        for i in 0..names.len() {
+            let rect = egui::Rect::from_min_size(egui::pos2(start + i as f32 * (bar.x + gap), top), bar);
+            ui.painter().rect_filled(rect, bar.y / 2.0, if i <= step.index() { t.accent } else { t.separator });
+        }
+        center.y = top + bar.y + gap + galley.size().y / 2.0;
+    }
+    let rect = egui::Rect::from_center_size(center, galley.size());
+    ui.painter().galley_with_override_text_color(rect.min, galley, t.text_dim);
+    ui.interact(rect, ui.make_persistent_id("first-run-progress"), egui::Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
 }
 
 fn welcome(app: &mut CraftApp, ui: &mut Ui) {
@@ -136,84 +152,91 @@ fn header(ui: &mut Ui, title: &str, sub: &str) {
 
 fn brain(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    widgets::pill(ui, "AI", t.text_dim, t.raised);
+    ui.add_space(theme::space::MD);
     header(
         ui,
         "Who builds what you make",
         "A coding agent such as Claude Code builds it, and an AI answers your questions in plain words. Change this any time in Settings → AI.",
     );
-    // Whether something can build yet, in one line: the same rule Make and Start use.
-    match app.default_builder() {
-        Some(b) => {
-            ui.horizontal(|ui| {
+    // Use the same builder rule as Make and Start. An answering backend is not necessarily a builder.
+    widgets::card(&t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| match app.default_builder() {
+            Some(name) => {
                 icons::show(ui, "check", theme::icon::MD, t.success);
-                crate::i18n::rich_label(ui, &crate::i18n::trf("{name} builds what you make.", &[("name", &b)]), |r| r.color(t.text_dim));
-            });
-        }
-        None => {
-            ui.horizontal_wrapped(|ui| {
+                crate::i18n::rich_label(ui, &crate::i18n::trf("{name} builds what you make.", &[("name", &name)]), |r| r.color(t.text_dim));
+            }
+            None => {
                 icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
                 crate::i18n::rich_label(
                     ui,
                     &tr("Nothing can build yet: install Claude Code (and sign in to it once), or add an AI with an API key below."),
                     |r| r.color(t.text_dim),
                 );
-            });
-        }
-    }
+            }
+        });
+    });
     ui.add_space(theme::space::MD);
     // A host from ~/.ssh/config isn't an AI on this computer; it is added in Settings → AI, where
     // its remote command can be given and checked.
     let detected: Vec<Detected> =
         app.detected.clone().unwrap_or_default().into_iter().filter(|d| d.suggestion.ssh_host.as_deref().is_none_or(|h| h.trim().is_empty())).collect();
-    let tab = crate::detect_tabs::bar(ui, &mut app.state.detect_tab, &detected);
+    let tab = ui
+        .horizontal_wrapped(|ui| {
+            let tab = crate::detect_tabs::buttons(ui, &mut app.state.detect_tab, &detected);
+            if widgets::secondary(ui, Some("refresh-cw"), "Look again").clicked() {
+                app.detect_backends();
+            }
+            tab
+        })
+        .inner;
     if app.detecting {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(crate::widgets::Spinner::new().color(t.accent));
             crate::i18n::rich_label(ui, &tr("Looking for AI on this computer…"), |r| r.color(t.text_dim));
         });
-        ui.add_space(theme::space::SM);
     }
-    ui.add_space(theme::space::XS);
-    let mut shown = 0;
-    for d in detected.iter().filter(|d| crate::detect_tabs::tab_of(d) == tab) {
-        brain_card(app, ui, d);
-        ui.add_space(theme::space::SM);
-        shown += 1;
-    }
-    if !app.detecting && shown == 0 && !detected.is_empty() {
-        crate::i18n::rich_label(ui, &tr("Nothing of this kind was found."), |r| r.color(t.text_faint));
-    }
-    // Once an AI is added by its address, "we didn't find one" no longer applies.
-    if !app.detecting && detected.is_empty() && app.backends.is_empty() {
-        widgets::card(&t).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                icons::show(ui, "radar", theme::icon::XL, t.text_faint);
-                ui.vertical(|ui| {
-                    crate::i18n::rich_label(ui, &tr("We didn't find an AI on this computer yet"), |r| r.font(theme::medium(theme::BODY)));
-                    crate::i18n::rich_label(
-                        ui,
-                        &tr("You can add a Claude, ChatGPT or OpenRouter key, a local model (Ollama, LM Studio) or an agent you already use, later in Settings → AI."),
-                        |r| r.color(t.text_dim),
-                    );
+    ui.add_space(theme::space::SM);
+    if tab != crate::detect_tabs::DetectTab::Custom {
+        let mut shown = 0;
+        for d in detected.iter().filter(|d| crate::detect_tabs::tab_of(d) == tab) {
+            brain_card(app, ui, d);
+            ui.add_space(theme::space::SM);
+            shown += 1;
+        }
+        if !app.detecting && shown == 0 && !detected.is_empty() {
+            crate::i18n::rich_label(ui, &tr("Nothing of this kind was found."), |r| r.color(t.text_faint));
+        }
+        if !app.detecting && detected.is_empty() && app.backends.is_empty() {
+            widgets::card(&t).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    icons::show(ui, "radar", theme::icon::XL, t.text_faint);
+                    ui.vertical(|ui| {
+                        crate::i18n::rich_label(ui, &tr("We didn't find an AI on this computer yet"), |r| r.font(theme::medium(theme::BODY)));
+                        crate::i18n::rich_label(ui, &tr("Any engine that speaks the OpenAI API, such as llama.cpp, or a hosted service with its key."), |r| {
+                            r.color(t.text_dim)
+                        });
+                    });
                 });
             });
-        });
-        ui.add_space(theme::space::SM);
+            ui.add_space(theme::space::SM);
+        }
     }
-    // A model server on another computer can't be found by looking here (#54, #98).
-    crate::settings_ui::server_form(app, ui);
-    ui.add_space(theme::space::SM);
-    // "No AI for now"
+
+    // Show the existing endpoint form inline. Selecting its tab hides only the detection list,
+    // not the form state: service, model discovery, Test, Add, masking and cancellation stay shared.
+    widgets::card(&t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        crate::settings_ui::server_form(app, ui);
+    });
+    ui.add_space(theme::space::MD);
     let none_on = app.state.backend.is_none();
     let r = option_row(ui, "circle-stop", "No AI for now", "The built-in engines still show you everything they find.", none_on);
     if r.clicked() {
         app.choose_backend(None);
         app.state.first_run = FirstRunStep::Purpose;
-    }
-    ui.add_space(theme::space::LG);
-    if widgets::secondary(ui, Some("refresh-cw"), "Look again").clicked() {
-        app.detect_backends();
     }
 }
 
@@ -226,6 +249,7 @@ fn kind_icon(k: BackendKind) -> &'static str {
 }
 
 fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
+    const ICON_SIZE: f32 = theme::ControlSize::Large.height();
     let t = Tokens::get(ui.ctx());
     let name = d.suggestion.name.clone();
     let on = app.state.backend.as_ref() == Some(&name);
@@ -237,53 +261,66 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
         .inner_margin(theme::pad::CARD);
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Allocate the translated action first. A long detection reason must never take
-            // the space that makes the action visible and clickable.
-            if on {
-                widgets::pill(ui, "Selected", t.on_accent, t.accent);
-            } else if configured {
-                if widgets::secondary(ui, None, "Use this").clicked() {
-                    app.choose_backend(Some(name.clone()));
-                }
-            } else if !d.needs_key && widgets::primary(ui, "Use this").clicked() {
-                app.add_backend(d.suggestion.clone(), None);
+        let heading_font = theme::semibold(theme::CARD);
+        let reason_font = egui::FontId::proportional(theme::SMALL);
+        let text_height = ui.fonts_mut(|fonts| fonts.row_height(&heading_font) + fonts.row_height(&reason_font));
+        let height = ICON_SIZE.max(text_height + ui.spacing().item_spacing.y).max(theme::ControlSize::Medium.height());
+        let (header, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+        let mut row = ui.new_child(
+            egui::UiBuilder::new().id_salt(("first-run-provider-header", &name)).max_rect(header).layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        row.set_clip_rect(ui.clip_rect().intersect(header));
+        // Allocate the translated action first. A long detection reason must never take
+        // the space that makes the action visible and clickable.
+        if on {
+            widgets::pill(&mut row, "Selected", t.on_accent, t.accent);
+        } else if configured {
+            if widgets::secondary(&mut row, None, "Use this").clicked() {
+                app.choose_backend(Some(name.clone()));
             }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_width(ui.available_width());
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, t.radius, t.raised);
-                icons::paint(ui, rect, kind_icon(d.suggestion.kind), theme::icon::LG, t.accent_ink);
-                ui.vertical(|ui| {
-                    ui.add(egui::Label::new(theme::heading(&name, theme::CARD)).truncate());
-                    ui.add(egui::Label::new(RichText::new(&d.reason).color(t.text_dim).size(theme::SMALL)).truncate()).on_hover_text(d.reason.as_str());
-                });
-            });
+        } else if !d.needs_key && widgets::primary(&mut row, "Use this").clicked() {
+            app.add_backend(d.suggestion.clone(), None);
+        }
+
+        let left = row.available_rect_before_wrap();
+        let mut lead =
+            row.new_child(egui::UiBuilder::new().id_salt("provider-heading").max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        lead.set_clip_rect(row.clip_rect().intersect(left));
+        let (icon, _) = lead.allocate_exact_size(Vec2::splat(ICON_SIZE), egui::Sense::hover());
+        lead.painter().rect_filled(icon, t.radius, t.raised);
+        icons::paint(&lead, icon, kind_icon(d.suggestion.kind), theme::icon::LG, t.accent_ink);
+        #[cfg(test)]
+        lead.ctx().data_mut(|data| data.insert_temp(provider_icon_rect_id(&name), icon));
+        lead.vertical(|ui| {
+            ui.add(egui::Label::new(theme::heading(&name, theme::CARD)).truncate());
+            ui.add(egui::Label::new(RichText::new(&d.reason).color(t.text_dim).size(theme::SMALL)).truncate()).on_hover_text(d.reason.as_str());
         });
         // Hosted API providers accept a pasted key even when the environment already has one, so a
         // different key can be stored without editing environment variables (#1358).
         if crate::detect_tabs::can_paste_key(d) && !configured {
             ui.add_space(theme::space::SM);
-            ui.horizontal(|ui| {
-                let key = app.key_inputs.entry(name.clone()).or_default();
-                let r = ui.add(
-                    egui::TextEdit::singleline(key)
-                        .id_salt(("first-run-detected-key", &name))
-                        .password(true)
-                        .hint_text(tr("Paste your API key (kept in your system keychain)"))
-                        .desired_width(ui.available_width() - 140.0)
-                        .frame(widgets::text_field_frame(&t)),
-                );
-                widgets::named(r, &trf("{name} key", &[("name", &name)]));
-                let key = key.trim().to_string();
-                if widgets::primary_icon(ui, None, "Connect", !key.is_empty()).clicked() && !key.is_empty() {
-                    // The key goes to the keychain; the app keeps no copy of it.
-                    app.key_inputs.remove(&name);
-                    app.add_backend(d.suggestion.clone(), Some(key));
-                }
+            // In the words' column, not centred in the card: the field starts under the name and
+            // ends where Connect does.
+            ui.horizontal_top(|ui| {
+                // The same icon and gap as the compact header.
+                ui.add_space(ICON_SIZE + ui.spacing().item_spacing.x);
+                ui.vertical(|ui| {
+                    let card = crate::settings_ui::KeyCard {
+                        first_run: true,
+                        hint: "Paste your API key (kept in your system keychain)",
+                        width: ui.available_width(),
+                        connect: "Connect",
+                    };
+                    crate::settings_ui::key_controls(app, ui, d, card);
+                });
             });
         }
     });
+}
+
+#[cfg(test)]
+fn provider_icon_rect_id(name: &str) -> egui::Id {
+    egui::Id::new(("first-run-provider-icon", name))
 }
 
 fn option_row(ui: &mut Ui, icon: &str, title: &str, sub: &str, on: bool) -> egui::Response {
@@ -421,6 +458,7 @@ mod tests {
     fn short_guide_keeps_keyboard_navigation_above_the_window_edge() {
         let height = 250.0;
         let mut h = guide(FirstRunStep::Brain, egui::vec2(720.0, height), 1.0);
+        h.state_mut().state.detect_tab = Some(crate::detect_tabs::DetectTab::Custom);
         h.run_steps(3);
         let back = h.get_by_label("Back").rect();
         let next = h.get_by_label("Continue").rect();
@@ -451,6 +489,92 @@ mod tests {
     }
 
     #[test]
+    fn inline_setup_keeps_shared_controls_and_service_at_combined_scale() {
+        // 150% app scale × 150% OS scale; smallest 760×520 physical test window.
+        let effective_scale = 1.5 * 1.5;
+        let size = egui::vec2(760.0, 520.0) / effective_scale;
+        let mut h = guide(FirstRunStep::Brain, size, effective_scale);
+        let service = craft_anything_ai::providers::services().iter().enumerate().find(|(i, s)| *i != 0 && !s.needs_address).unwrap().0;
+        let app = h.state_mut();
+        app.state.detect_tab = Some(crate::detect_tabs::DetectTab::Providers);
+        app.server_form.service = service;
+        // Only an answering backend is selected. It must not be described as a builder.
+        app.backends.clear();
+        app.state.backend = Some("Fixture answering backend".into());
+        app.detected = Some(Vec::new());
+        h.run_steps(3);
+
+        h.get_by_label_contains("Nothing can build yet");
+        h.get_by_label("Look again");
+        h.get_by_label("Service");
+        h.get_by_label("Model");
+        h.get_by_label("Test");
+        assert_eq!(h.state().server_form.service, service, "painting must not reset the selected service");
+
+        h.get_by_label("Custom endpoint").scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label("Custom endpoint").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().state.detect_tab, Some(crate::detect_tabs::DetectTab::Custom));
+        assert_eq!(h.state().server_form.service, service, "changing tabs preserves the selected service");
+
+        h.get_by_label("No AI for now").scroll_to_me();
+        h.run_steps(3);
+        let test = h.get_by_label("Test").rect();
+        let next = h.get_by_label("Continue").rect();
+        assert!(test.left() >= 0.0 && test.right() <= size.x && test.top() >= 0.0 && test.bottom() <= next.top(), "Test must be reachable above the footer");
+        let back = h.get_by_label("Back").rect();
+        assert!(back.right() < next.left() && next.bottom() <= size.y, "fixed navigation fits beside the scrolling form");
+    }
+
+    #[test]
+    fn provider_key_cards_keep_a_compact_header_and_the_fixed_footer() {
+        let provider = |name: &str, kind, needs_key| Detected {
+            suggestion: BackendConfig { name: name.to_owned(), kind, model: "fixture-model".to_owned(), base_url: None, ssh_host: None, enabled: true },
+            reason: synthetic_reason(),
+            needs_key,
+        };
+        for (size, scale) in [(egui::vec2(2048.0, 1300.0), 1.0), (egui::vec2(520.0, 720.0), 1.5)] {
+            let mut h = guide(FirstRunStep::Brain, size, scale);
+            let keyed = provider("Gemini", BackendKind::Gemini, true);
+            let ready = provider("Fixture ready provider", BackendKind::Openai, false);
+            let app = h.state_mut();
+            app.state.detect_tab = Some(crate::detect_tabs::DetectTab::Providers);
+            app.state.backend = None;
+            app.backends = vec![ready.suggestion.clone()];
+            app.detected = Some(vec![keyed, ready]);
+            h.run_steps(3);
+
+            let title = h.get_by_label("Gemini").rect();
+            let icon = h.ctx.data(|data| data.get_temp::<egui::Rect>(provider_icon_rect_id("Gemini"))).expect("painted leading icon");
+            let field = h.get_by_label("Gemini key").rect();
+            let next_title = h.get_by_label("Fixture ready provider").rect();
+            let action = tr("Use this");
+            let use_this = h.get_by_label(&action).rect();
+            let next = h.get_by_label("Continue").rect();
+            let back = h.get_by_label("Back").rect();
+
+            assert!(icon.right() < title.left() && (icon.top()..=icon.bottom()).contains(&title.center().y), "{size:?}: icon {icon:?}, title {title:?}");
+            assert!(field.top() >= icon.bottom() && field.top() - title.bottom() < icon.height() * 2.0, "{size:?}: blank gap before key {field:?}");
+            assert!(next_title.top() >= field.bottom() && next_title.top() - field.bottom() < icon.height() * 3.0, "{size:?}: blank gap before next card");
+            assert!(next_title.right() < use_this.left(), "{size:?}: translated action must have its own space");
+            assert!(back.right() < next.left() && (back.center().y - next.center().y).abs() < 1.0);
+
+            h.get_by_label(&action).scroll_to_me();
+            h.run_steps(3);
+            assert_eq!(h.get_by_label("Back").rect(), back, "scrolling the cards must not move Back");
+            assert_eq!(h.get_by_label("Continue").rect(), next, "scrolling the cards must not move Continue");
+            let action_rect = h.get_by_label(&action).rect();
+            assert!(action_rect.bottom() < next.top(), "{size:?}: the provider action stays above the fixed footer");
+            h.get_by_label(&action).click();
+            h.run_steps(3);
+            assert_eq!(h.state().state.backend.as_deref(), Some("Fixture ready provider"));
+        }
+    }
+
+    #[test]
     fn scaled_guide_stacks_welcome_cards_and_preserves_harness_actions() {
         let mut h = guide(FirstRunStep::Welcome, egui::vec2(520.0, 720.0), 1.5);
         h.run_steps(3);
@@ -470,6 +594,8 @@ mod tests {
         assert!(reasons[1].right() < selected.left(), "the path must end before Selected");
         assert!((select.right() - selected.right()).abs() < 1.0, "both actions stay anchored at the right edge of their card");
 
+        h.state_mut().state.detect_tab = Some(crate::detect_tabs::DetectTab::Custom);
+        h.run_steps(3);
         // AccessKit reports the full bounds even when a control is clipped below the fold.
         h.get_by_label("API key").scroll_to_me();
         h.run_steps(3);

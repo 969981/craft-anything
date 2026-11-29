@@ -255,6 +255,11 @@ test's child ending) during a loopback call, and every error that wasn't a timeo
 session". An interrupted system call is not an answer: decide on the error's typed kind
 (`ErrorKind::Interrupted`), call again within the same time limit when the request is safe to
 repeat (`platform::retry::when_interrupted`), and otherwise say it was interrupted.
+The fix then failed the same test in another way: its stand-in session took one connection and
+panicked on any error, so when an interrupted first call was dropped and made again, the stand-in
+failed writing to the dropped one (BrokenPipe), its listener closed and the second call was reset.
+When a client learns to call again, every stand-in it talks to must take the repeated call: serve
+connections until one request is answered, and test a first call dropped part-way.
 
 **A stand-in server that answers every request in order.** The AI tests' `mock` answered each
 request with the next scripted reply, so when the agent began asking the server for its context
@@ -306,6 +311,10 @@ supervisor thread; the window-capture tool returned and the CLI exited before th
 the program it opened stayed open (and held the shell's pipe, so the command never returned). When
 the caller may exit next, use `kill_and_wait`, and check after a live run that nothing was left
 running.
+
+**Killing the group isn't closing the program.** The pictured program was killed outright, so a
+helper it had launchd start (not in its group) kept running with the program's files open. Ask the
+program to close first and kill only after a short wait (`RunningProcess::close_and_wait`).
 
 **A turn's own process outlived its answer.** `run_cli` only sent `AgentEvent::TurnDone` once the
 whole coding-agent subprocess exited, never once its JSON stream said the turn was done (the
@@ -540,6 +549,18 @@ so it was never disassembled, nothing referred to the next table and the bound t
 entries. When a fix leans on what an analysis found, ask whether the thing being fixed is why it
 found nothing, and run it on a real program, not only on one built for the test.
 
+**A deadline that dropped a whole result.** `detect_all` waited 1.5 s for its parts and left out any part
+that was late. The agent search made one check per `PATH` folder, name and file ending for each of 14
+programs, about 15,000 in all. A failed check cost 100-200 µs on the system drive of one Windows PC (likely its real-time
+antivirus and file-system filter drivers) and 26 µs on another with a similar `PATH`: the scan took 1.2-2.6 s on
+the first and 0.35 s on the second, so Claude Code and Copilot were not offered on the first and nothing said why
+(a user name with spaces was blamed first, wrongly). A limit that holds while the work grows with the person's
+machine fails for the people with the most set up. When a part has a deadline, find what its work grows with (here
+the length of `PATH` and the cost of one file check) and cut that work, not raise the limit; tell the person when a
+part was left out; and test with a long `PATH`, not a short one. A folder listing used to skip checks may only rule
+a file out, never decide a match, and every case it can't speak for (an unreadable folder, a non-ASCII name, a
+folder over its limit) goes back to the check. Not run on macOS or Linux.
+
 **A bridge that didn't compile.** A helper in the Ghidra bridge was named like a public
 `GhidraScript` method, so Ghidra refused the script and the run only said the bridge stopped.
 Compile the `.java` against Ghidra's jars (`javac -proc:none -cp <Ghidra/**/lib/*.jar>`) before a
@@ -613,7 +634,18 @@ from #1679 and #1702 failed every night on FreeBSD, whose capture was a stub tha
 anything. A test gated on `unix` must only need what every Unix build has; FreeBSD now captures
 through pipes, as Windows does.
 
+**Idle CPU passed while every frame cost a third of a second.** WARP was checked by leaving the window
+alone (busy for 5 s after start, then 0%), so nobody saw that each frame of a maximized window took
+about 0.3 s on every core: on a VM without a GPU, moving the mouse or clicking kept the CPU at 100%.
+Measure a renderer with frames being drawn too: move the mouse over the window and count frames, or
+redraw continuously, and compare the cost of one frame.
+
 ## Design
+
+**A readiness flag outlived the provider it described.** A Deep export cached success after a
+bridge failure removed its provider. The next function restarted the bridge after the startup
+budget check and decompiled past the deadline. Cache unavailable results for the call, but
+reconfirm successful readiness through the provider slot before checking the remaining budget.
 
 **A bounded modal still grew with its children.** Settings' minimum width and page height ran
 outside a 380×260 logical viewport. Removing those minima alone still let AI fields and nested
@@ -916,6 +948,23 @@ Its replacement nearly repeated it: hard-linking dependencies saved almost nothi
 projects, because 85% of a Rust pin was a `.pdb` nothing needs. Measure on real data before
 designing around where you assume the size is.
 
+**Tiles sized one by one, beside each other.** Each choice tile grew to fit its own words, and the
+start tiles were four columns at any width, so the start-fresh tile wrapped to two lines and
+stood taller than the three one-line tiles beside it (and German wrapped more). Siblings go through
+`widgets::choice_tiles`, which picks the columns from the widest title in the current language and
+gives the row one height; a test measures them in every language. The same held for rows that put a
+value after a caption, or a hint between two switches: place what can't move first and give the
+rest what's left, or a longer translation runs into it.
+
+**Controls sized one by one.** Drop-downs, fields, links and switches each took their own font
+and height (egui's defaults, a size passed at the call, a style a parent card had set), so one
+Settings row showed a 24-point switch, a 30-point drop-down and a 36-point button in three text
+sizes, and titles sat above the control's middle. Every control takes its height from
+`widgets::control_height` and its text from `CONTROL_TEXT`: drop-downs go through `widgets::combo`
+(which also clears a parent's text style), one-line fields through `widgets::field`, rows through
+`control_row`/`control_line`, and a link beside small text through `link_sized`. Measure the
+rendered pixels of a whole screen in both modes, not one control.
+
 **Long content above a fixed prompt box.** Answers to questions were cards between the feed and
 the prompt box, sized to their text; the feed got what was left, so a long answer squeezed it and
 pushed the box off the window. Content of any length belongs inside the scroll area. And an X on
@@ -1094,6 +1143,14 @@ computer. Say what ran and what it printed, write the rest to a log the person c
 agent run does: `crate::failure_log`), and never name a next step you don't spell out. Exit 255
 from ssh is ssh's own failure: don't blame the remote program. Test a message by causing the failure.
 
+**A retry that erased the error's recovery advice.** A broken website study inventory said to
+restore the record or study the site again, but the retry wrapper replaced that with "Try again".
+Keep a failed check's supplied remediation, default only when it is absent, and return cancellation
+unchanged. Unavailable tools keep their setup guidance alongside "Try again"; other checks keep
+their supplied text, including an empty value. Preserve the error details in both cases. Test the
+real wrapper as well as the check: a lower-level error assertion cannot catch recovery guidance
+lost before it reaches the person.
+
 **A rule in the brief taken for a guard.** Every brief says everything outside `app/` is read-only,
 and an OpenCode builder still wrote its own progress notes over `inbox/build-progress.json`. The
 run read the record strictly, as it should, and every Try again stopped at "unknown field `step`"
@@ -1130,6 +1187,8 @@ the fast path (hook) and the fallback (after the turn) separately. Mark it told 
 is actually read or sent, never when it is written; and keep a note's raw text so a later run can
 filter answers by its own mode.
 
+**A command read as Bash and run by cmd.** Auto mode's read exception (#2484) parsed a command's quotes as Bash does, but `build_command_run` asked under the name `Bash` and ran the command with `cmd /C` on Windows, and ACP agents' commands were asked about as `Bash` whatever shell ran them. cmd.exe takes `'` as text, so `cat 'x & del ..\craft.json & rem '`, one quoted word to the parser, deleted the manifest (found in review of #2535). A command is judged in the shell that runs it: ask under the name of that shell (`CommandShell`), treat a shell you don't know as cmd, and test the cmd path on Linux through the typed value, not `cfg(windows)`.
+
 **Lower-casing a command, then comparing its paths.** Auto mode lower-cased a shell command to
 match keywords, then checked its paths against the project folder with that same text; Windows
 compares paths without case, so only a Mac showed it: deleting `/Users/…/app/Build` in the
@@ -1139,6 +1198,36 @@ The same check split the command at every space, quotes included, so `"…/MyGam
 began with the project's path and went through; it had been noted as "only refuses too much"
 without trying a folder named like the project. Read arguments as the shell does, and test a
 path rule with the folder beside the target, not only the target.
+
+**A path read as outside before its `cd`.** Auto mode's delete check treated every `..` as
+outside, so `cd app && rm -r ../reports/<run>` (the project's own folder) was refused even though
+the shell runs it from app/. Resolve relative paths where the command would run them, but only
+after a plain leading `cd` — the very first command, or after other plain `cd`s — followed by a
+separate path and with no `,` `;` `=` after it; a `..` anywhere else keeps the old, stricter
+reading. Refuse the project folder itself when a full or climbing path reaches it, and follow links
+before comparing paths. Resolve from the folder the command will run in — a build command runs in
+app/, not the project root. Recheck a build command's delete just before it runs, but only when the
+first check found no outside delete; nothing is rechecked between commands in a shell chain, and
+this is not a security boundary for programs running with the person's permissions.
+
+Only a `cd` the guard can follow is followed: `\cd`, `builtin cd`, `command cd`, `eval`,
+`source`/`.`, `env`, `trap`, aliases, quoted and assignment-prefixed forms, `time`/`!`, cmd's caret,
+glued `cd..`/`cd\`/`cd,\Windows`/`cd"\Windows"`, a `cd` after another command, a cross-drive cmd
+`cd`, `shopt`/`autocd`/`cdable_vars`, and shell or PowerShell function/alias definitions change
+the folder too. A link swapped in before the `cd` is refused because the `cd` is then no longer
+first, and a `..` is only resolved while every command before the delete was a plain `cd`: a
+`mv`/`ln` between the `cd` and the delete makes the folder unknown.
+When the folder is unknown, refuse every relative delete, not only `..` ones: `builtin cd &&
+rm -rf Documents` deletes in `$HOME`. Without a move, keep main's behaviour for a relative delete
+without `..`, even with `;`, `|`, `(`, `^`, a lone `&` or no workspace. A shell name as an operand
+(`rm -f bash`) is not a nested shell; one launched (`bash -c …`) with a delete is refused, not
+parsed. Follow `cd` targets, path operands and `.` through links before comparing; a quoted path
+with spaces stays a path, a quoted or escaped delete name (`r\m`, `"rm"`) still names a delete,
+cmd's caret can spell either, and glob operands are refused. Test the project's own folder, a path
+past it, the root through `.`/`./` and a link, the temp folder, a link out, a quoted path with
+spaces, a link swapped before a `cd`, ordinary separator deletes, a shell name as an operand, an
+unexpanded `$VAR`/`%VAR%` target, a `CDPATH` assignment, an attached `&`, a grouped command, a
+relative delete after each mover, and each spelling of `cd` and of the delete command.
 
 **A filter written for one kind of text, run on another.** The stand-in's secret scan was written for
 API answers, then also ran on recorded scripts: `this.token=t` became `[dropped]` and the scripts
@@ -1321,6 +1410,12 @@ failed its check. Text recovery that only knows the formats seen so far ends a t
 the next one: read a model's own call format, and when it names a tool it doesn't have, tell it
 so and name the ones it has, rather than ending.
 
+**A focus check made after the library had let go of focus.** Esc on a project went home
+"unless Esc was meant for a text field", tested with `memory.focused().is_none()`. egui clears
+focus on Esc as the frame begins, before any app code runs, so the check always passed and Esc
+in the prompt box left the project (#2434). Ask about focus as the previous frame ended
+(`text_was_focused`), and test a key with a field focused, not only the key alone.
+
 **A view that asked to be scrolled on every frame.** The command palette called `scroll_to_me` on
 the selected row each frame, so the wheel's scroll was pulled back to it at once and the list
 kept jumping to the top (#584). Scroll something into view on the frame it changed (a key, a new
@@ -1380,6 +1475,27 @@ directory; keep complete source identities in the manifest. Check both prefix or
 same-named input scripts through the real recovery tool, and retain the writer's symlink and
 exclusive-creation checks after selecting a name.
 
+**A suggestion in a form was sent as the person's choice.** The endpoint form's model list started
+on its first chat model (with none, on its first entry), and Add passed that to the hub as a named
+model. A named model skips the hub's own choice, so a server listing only an embedding model was
+saved as a chat AI, and the model a server had loaded lost to the first one it lists. A value the
+app fills in isn't one the person chose: keep the two apart (nothing picked reads Automatic), leave
+the decision with the code that owns it, and test the whole path (list, form, Add), not the picker
+alone.
+
+**A key check in front of every provider locked out the one that needs none.** The asset tools
+refused to start unless some provider had a key, so a ComfyUI server on the person's own network
+could not make a picture until they pasted a key they had no use for. The check belongs per
+provider, at the point the key is read (`AssetProvider::needs_key`), not once up front for all of
+them. A test for it must run with no key of any kind and must fail when the check is put back.
+
+**A workflow's size was limited before its placeholders were filled.** A ComfyUI workflow file is
+read up to 2 MB, but every `{{prompt}}` in it then took the whole prompt with no limit on the
+total: 200,000 placeholders fit in the file and would fill in to about 400 MB before the request
+was built. A limit on an input says nothing about what the input expands to. Count what an
+expansion adds over the whole document, refuse before copying the text that goes over, and test
+with a small budget and a placeholder repeated across nodes.
+
 **A settings smoke test clicked before scrolling settled.** An asynchronous refusal added a row,
 then a fixed number of frames left the next action outside the settled layout. Wait for the
 background operation to finish and run immediate repaints after scrolling before clicking;
@@ -1389,3 +1505,16 @@ otherwise a missed click looks like a backend mutation that never completed.
 jobs, focus and cursors need layout-independent identities. Test continued typing without
 refocusing and tab activation across both rail orientations. On resize, egui keeps only the last
 scroll request: combine selection and focus when both fit, otherwise keep focus visible.
+
+**A scroll area's minimum height pushed a fixed row offscreen.** egui's `ScrollArea` keeps a
+64-point minimum even when its parent has less, so at 760 x 520 and 200% zoom the project feed's
+reserved 40 points became 64 and the row under the prompt box fell below the window. Where a
+fixed part must fit, set `min_scrolled_height(0.0)` and `max_height` on the scrolling part, and
+test the smallest window at the highest zoom.
+
+**Naming a language did not establish that a page needed translation.** An English request for
+an English original must retain missing-word and heading feedback. Compare the requested locale
+with the original capture before changing the content check; do not use the rebuilt page's own
+declaration to decide that translation was requested. Missing original-language evidence stays
+unknown and keeps content comparison. Saved language choices, check-cache keys and the check
+itself must use the same workspace snapshot.

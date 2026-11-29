@@ -5782,6 +5782,7 @@ fn build_detach_and_api_chat_keep_build_investigations_isolated() {
             max_turns: 4,
             context_tokens: 0,
             tools: Default::default(),
+            vision: Default::default(),
         };
         let host = Arc::new(EngineHost(engine.clone()));
         let mut conv = ApiConversation::start(host, vec![slot], LoopConfig { detach_workspace_investigation: detach, ..LoopConfig::default() }).unwrap();

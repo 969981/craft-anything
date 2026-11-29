@@ -237,12 +237,7 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
                 app,
                 ui,
                 d,
-                crate::settings_ui::KeyCard {
-                    hint: "Paste your API key (kept in your system keychain)",
-                    width,
-                    compact: false,
-                    connect: "Connect",
-                },
+                crate::settings_ui::KeyCard { hint: "Paste your API key (kept in your system keychain)", width, compact: false, connect: "Connect" },
             );
         }
     });

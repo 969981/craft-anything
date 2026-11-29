@@ -4635,11 +4635,11 @@ fn ai_settings() -> egui_kittest::Harness<'static, CraftApp> {
     h
 }
 
-/// The "In use" chip sits in the row's header, level with the remove button at its end.
+/// The "Chat AI" chip sits in the row's header, level with the remove button at its end.
 #[test]
 fn an_ais_status_chip_is_level_with_the_header_button() {
     let h = ai_settings();
-    let chip = h.get_by_label("In use").rect();
+    let chip = h.get_by_label("Chat AI").rect();
     let remove = h.get_by_label("Remove Claude").rect();
     assert!((chip.center().y - remove.center().y).abs() < 0.5, "chip {chip:?} vs button {remove:?}");
 }
@@ -4781,24 +4781,27 @@ fn a_key_card_picks_a_model() {
 /// A row's buttons wrap, and every line of them starts where the first one does.
 #[test]
 fn an_ais_buttons_wrap_to_the_column_they_start_in() {
-    let mut h = harness_sized(egui::vec2(700.0, 900.0), || {
+    let mut h = harness_sized(egui::vec2(360.0, 900.0), || {
         let mut a = demo::app(demo::engine(Mode::Experienced, true));
         a.state.settings_open = true;
         a.state.settings_tab = craft_anything_ui_egui::state::SettingsTab::Ai;
+        a.backends.retain(|backend| backend.name == "Claude");
+        assert_eq!(a.backends.len(), 1, "the fixture needs one saved API backend");
         a.state.backend = Some("Claude".into());
+        a.builder = None;
+        a.extractor = None;
         a
     });
     h.run_steps(3);
-    let chip = h.get_all_by_label("Build with this").next().expect("the row's first button").rect();
-    let mut tops: Vec<(f32, f32)> = Vec::new();
-    for l in ["Build with this", "Extract with this", "Turn off", "Test", "Remove Claude"] {
-        if let Some(n) = h.query_by_label(l) {
-            let r = n.rect();
-            if r.top() >= chip.top() - 1.0 && r.top() < chip.top() + 200.0 {
-                tops.push((r.top(), r.left()));
-            }
-        }
-    }
+    let first = h.get_by_label("Build with this").rect();
+    // Only the four actions in the wrapping row; the remove button is in the header.
+    let mut tops: Vec<_> = ["Build with this", "Extract with this", "Turn off", "Test"]
+        .into_iter()
+        .map(|label| {
+            let rect = h.get_by_label(label).rect();
+            (rect.top(), rect.left())
+        })
+        .collect();
     tops.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut lines: Vec<(f32, f32)> = Vec::new();
     for (top, left) in tops {
@@ -4806,10 +4809,9 @@ fn an_ais_buttons_wrap_to_the_column_they_start_in() {
             lines.push((top, left));
         }
     }
-    eprintln!("LINES {lines:?} chip {chip:?}");
     assert!(lines.len() >= 2, "the row didn't wrap, so this checks nothing: {lines:?}");
     for (top, left) in &lines {
-        assert!((left - chip.left()).abs() < 0.5, "the line at {top} starts at {left}, the first at {}", chip.left());
+        assert!((left - first.left()).abs() < 0.5, "the line at {top} starts at {left}, the first at {}", first.left());
     }
 }
 

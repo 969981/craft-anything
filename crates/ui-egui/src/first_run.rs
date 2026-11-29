@@ -467,6 +467,9 @@ mod tests {
         assert!(reasons[1].right() < selected.left(), "the path must end before Selected");
         assert!((select.right() - selected.right()).abs() < 1.0, "both actions stay anchored at the right edge of their card");
 
+        // AccessKit reports the full bounds even when a control is clipped below the fold.
+        h.get_by_label("API key").scroll_to_me();
+        h.run_steps(3);
         let server = h.get_by_label("Server address").rect();
         let key = h.get_by_label("API key").rect();
         let footer = h.get_by_label("Continue").rect();

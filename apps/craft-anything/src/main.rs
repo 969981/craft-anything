@@ -11,8 +11,6 @@ use std::sync::Arc;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
-mod launch_profile;
-mod profile_root;
 #[cfg(any(windows, test))]
 mod renderer;
 mod start_guard;
@@ -48,38 +46,32 @@ fn report_launch_profile_error(error: &str) {
     }
 }
 
-/// Select the immutable launch profile before logging, updates, or saved state, and answer the
-/// Nightly version query before any of that: `None` means the query has been answered.
+/// Select the immutable launch profile before logging, updates, or saved state, and answer
+/// version queries before any of that: `None` means the query has been answered.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
-    let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), "{}", nightly_version_line());
-        return None;
-    }
-    let early = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref()))
-        })
+    let spec = build_flavor::profile_spec();
+    let launch = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, std::env::args_os().skip(1), &craft_nightly::StartupOptions::new())
         .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
+            report_launch_profile_error(&error.to_string());
             std::process::exit(2)
         });
-    if let Some(root) = early.profile.root()
+    if launch.is_version_query() {
+        use std::io::Write as _;
+        let line = if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 {
+            nightly_version_line()
+        } else {
+            format!("craft-anything {}", env!("CARGO_PKG_VERSION"))
+        };
+        let _ = writeln!(std::io::stdout(), "{line}");
+        return None;
+    }
+    if let Some(root) = launch.profile.root()
         && craft_anything_engine::settings::set_config_dir_override(root.to_path_buf()).is_err()
     {
         report_launch_profile_error("config directory override was already selected");
         std::process::exit(2);
     }
-    if let Err(error) = launch_profile::install(early.profile) {
-        report_launch_profile_error(&error);
-        std::process::exit(2);
-    }
-    Some(early.args)
+    Some(launch.passthrough_args)
 }
 
 /// Set when this start draws with the software renderer (WARP), as with
@@ -97,7 +89,7 @@ fn main() -> eframe::Result {
     let Some(launch_args) = prepare_launch() else {
         return Ok(());
     };
-    let is_nightly = launch_profile::current().is_nightly();
+    let is_nightly = craft_nightly::current().is_some_and(craft_nightly::Profile::is_nightly);
     // A nightly build is updated by the Launcher only, so it never finishes a stable update helper.
     if !is_nightly && let Some(result) = craft_anything_ui_egui::updates::finish_helper() {
         let failed = result.is_err();
@@ -108,8 +100,7 @@ fn main() -> eframe::Result {
     }
     #[cfg(windows)]
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<String> =
-        launch_args.iter().skip(usize::from(is_nightly && launch_args.first().is_some_and(|a| a == "--"))).map(|a| a.to_string_lossy().into_owned()).collect();
+    let args: Vec<String> = launch_args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if !is_nightly && args.iter().any(|a| a == "--version" || a == "-V") {
         println!("craft-anything {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -189,7 +180,7 @@ fn main() -> eframe::Result {
     };
     let icon = if cfg!(target_os = "macos") { None } else { eframe::icon_data::from_png_bytes(icon_bytes).ok() };
     let viewport = viewport.with_icon(Arc::new(icon.unwrap_or_default()));
-    let persistence_path = launch_profile::current().root().map(|root| root.join("app.ron"));
+    let persistence_path = craft_nightly::current_root().map(|root| root.join("app.ron"));
     let mut options = eframe::NativeOptions { viewport, persistence_path, ..Default::default() };
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
         // egui-wgpu asks every GPU for textures of 8192 px at most, and the window's surface can't

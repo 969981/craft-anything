@@ -59,17 +59,6 @@ pub fn specs() -> Vec<ToolSpec> {
             input_schema: schema_of::<ModelParams>,
             run: assets_model_generate,
         },
-        ToolSpec {
-            id: "assets_comfyui_check",
-            title: "Check a ComfyUI server",
-            summary: "Ask a ComfyUI server (the address given, else the one in Settings → Builds) what it is and which checkpoints it has: its version, its graphics cards and the checkpoint names a picture can be made with. Needs no key.",
-            beginner: "Checks that your ComfyUI server is running and lists the models it can make pictures with.",
-            toolset: Toolset::Core,
-            effects: Effects::ACCESSES_NETWORK,
-            requires: Requires::Nothing,
-            input_schema: schema_of::<ComfyCheckParams>,
-            run: assets_comfyui_check,
-        },
     ]
 }
 
@@ -124,14 +113,6 @@ pub struct ModelParams {
     /// Most faces the model may have, 48 to 20000 (default 3000). Fewer faces run faster.
     #[serde(default)]
     pub faces: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ComfyCheckParams {
-    /// The server's address (http://host:port); empty = the one in Settings.
-    #[serde(default)]
-    pub address: Option<String>,
 }
 
 /// A mid-sized game prop: detailed enough up close, cheap to draw many of.
@@ -247,6 +228,23 @@ fn within_budget(ctx: &mut Ctx<'_>, inbox: &Inbox, ws: &mut Workspace, cost: f64
     }
 }
 
+/// A model failure after a picture was made and paid for: hand the saved picture back as `image`
+/// so a retry doesn't pay for another one. Only a rate limit is wrapped; a call that supplied an
+/// image, or a picture that was never saved, keeps its own guidance.
+fn model_failed_after_picture(e: ToolError, picture: &Value) -> ToolError {
+    let Some(picture) = picture.as_str() else { return e };
+    let rate_limited = e.code == ErrorCode::OverLimit && e.details.as_ref().and_then(|d| d.get("status")).and_then(Value::as_u64) == Some(429);
+    if !rate_limited {
+        return e;
+    }
+    let image = if picture.starts_with("app/") { picture.to_string() } else { format!("app/{picture}") };
+    let mut err = ToolError::new(ErrorCode::OverLimit, format!("The 3D model hit fal.ai's rate limit after the picture was made and paid for: {}", e.message))
+        .with_remediation(format!("Set image to {image} and try again: the picture is already saved and paid for, so the retry won't make another one."))
+        .with_details(json!({"image": image}));
+    err.retryable = false;
+    err
+}
+
 /// Save a generated file and list it with its cost.
 fn keep(ws: &Workspace, path: &Path, rel: &str, kind: &str, made_from: &str, g: &Generated) -> Result<(), ToolError> {
     if let Some(parent) = path.parent() {
@@ -305,25 +303,6 @@ fn assets_image_generate(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     Ok(summary(&j.ws, &rel, g.cost_usd, json!({})))
 }
 
-fn assets_comfyui_check(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
-    let p: ComfyCheckParams = parse_params(params)?;
-    let given = p.address.as_deref().map(str::trim).filter(|a| !a.is_empty());
-    let address = given.unwrap_or(ctx.session.settings.assets.comfyui.address.trim()).to_string();
-    if address.is_empty() {
-        return Err(ToolError::new(ErrorCode::BadSettings, "No ComfyUI address is set.")
-            .with_remediation("Give the address, for example http://192.168.1.20:8188, in Settings → Builds → Picture model."));
-    }
-    ctx.report(None, "Asking the ComfyUI server…");
-    let status = comfyui::check(&address)?;
-    Ok(ToolOutput::Value(json!({
-        "version": status.version,
-        "devices": status.devices,
-        "vram_gb": status.vram_gb,
-        "checkpoints": status.checkpoints,
-        "words": status.words(),
-    })))
-}
-
 fn assets_model_generate(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: ModelParams = parse_params(params)?;
     let textured = p.textured.unwrap_or(true);
@@ -377,7 +356,7 @@ fn assets_model_generate(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         }
     };
     ctx.report(None, "Turning it into a 3D model (a minute or two)…");
-    let g = provider.generate(&key, &AssetRequest::Model3d { model, image_url: &url, textured, faces })?;
+    let g = provider.generate(&key, &AssetRequest::Model3d { model, image_url: &url, textured, faces }).map_err(|e| model_failed_after_picture(e, &picture))?;
     keep(&j.ws, &path, &rel, "model", &made_from, &g)?;
     cost += g.cost_usd;
     Ok(summary(&j.ws, &rel, cost, json!({"picture": picture, "textured": textured, "faces": faces})))
@@ -497,6 +476,112 @@ mod tests {
         assert_eq!(w.assets().len(), 2);
     }
 
+    /// Rate-limits either the picture or the model, so the two points of the flow can be tested.
+    struct RateLimited {
+        picture: bool,
+    }
+
+    impl craft_anything_engines::assets::AssetProvider for RateLimited {
+        fn id(&self) -> &'static str {
+            "fal"
+        }
+        fn name(&self) -> &'static str {
+            "rate-limited"
+        }
+        fn generate(&self, _key: &str, req: &AssetRequest) -> Result<Generated, ToolError> {
+            let limited = match req {
+                AssetRequest::Image { .. } => self.picture,
+                AssetRequest::Model3d { .. } => !self.picture,
+                _ => false,
+            };
+            if limited {
+                return Err(
+                    ToolError::new(ErrorCode::OverLimit, "fal.ai is rate limiting the generation (429): slow down").with_details(json!({"status": 429}))
+                );
+            }
+            Ok(Generated { url: "https://stand-in/picture.png".into(), bytes: b"ok".to_vec(), cost_usd: req.listed_cost() })
+        }
+    }
+
+    /// A model rate limit after the picture was made must not invite a retry that pays for another
+    /// picture: hand back the saved picture as `image`.
+    #[test]
+    fn a_model_rate_limit_after_the_picture_says_to_reuse_it() {
+        let (_d, w) = ws();
+        let mut providers = AssetProviders::built_in();
+        providers.register(std::sync::Arc::new(RateLimited { picture: false }));
+        let mut session = crate::testing::session();
+        session.settings.assets.image_model = Some("flux-schnell".into());
+        let e = crate::Engine::new(session);
+        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(AssetKeys([("fal".to_string(), "k-1".to_string())].into())));
+        e.session().ext.insert(std::sync::Arc::new(providers));
+        let err = e
+            .call("assets_model_generate", json!({"prompt": "a crate", "save_as": "Assets/crate.glb"}), crate::CallOptions::new(crate::Caller::Mcp))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, ErrorCode::OverLimit, "{err:?}");
+        assert!(!err.retryable, "a retry must not make another picture");
+        assert!(err.message.contains("picture was made and paid for"), "{err:?}");
+        assert!(err.remediation.as_deref().is_some_and(|r| r.contains("app/Assets/crate.png")), "{err:?}");
+        assert_eq!(err.details.as_ref().and_then(|d| d["image"].as_str()), Some("app/Assets/crate.png"));
+        assert!(w.app_dir().join("Assets/crate.png").exists(), "the picture is still saved");
+        assert!(!w.app_dir().join("Assets/crate.glb").exists(), "the model wasn't saved");
+        assert_eq!(w.assets().len(), 1, "only the picture was paid for");
+    }
+
+    /// A rate limit before any picture is saved keeps the normal retry guidance.
+    #[test]
+    fn a_picture_rate_limit_before_it_is_saved_stays_retryable() {
+        let (_d, w) = ws();
+        let mut providers = AssetProviders::built_in();
+        providers.register(std::sync::Arc::new(RateLimited { picture: true }));
+        let mut session = crate::testing::session();
+        session.settings.assets.image_model = Some("flux-schnell".into());
+        let e = crate::Engine::new(session);
+        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(AssetKeys([("fal".to_string(), "k-1".to_string())].into())));
+        e.session().ext.insert(std::sync::Arc::new(providers));
+        let err = e
+            .call("assets_model_generate", json!({"prompt": "a crate", "save_as": "Assets/crate.glb"}), crate::CallOptions::new(crate::Caller::Mcp))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, ErrorCode::OverLimit, "{err:?}");
+        assert!(err.retryable, "nothing was made or paid for yet");
+        assert!(!err.message.contains("picture was made and paid for"), "{err:?}");
+        assert!(w.assets().is_empty());
+    }
+
+    /// A rate limit when the picture was supplied keeps the normal retry guidance too.
+    #[test]
+    fn a_model_rate_limit_with_a_supplied_image_stays_retryable() {
+        let (_d, w) = ws();
+        std::fs::create_dir_all(w.app_dir().join("Assets")).unwrap();
+        std::fs::write(w.app_dir().join("Assets/source.png"), b"\x89PNG").unwrap();
+        // `image` is project-relative, so a picture in app/ carries the app/ prefix.
+        assert!(w.root.join("app/Assets/source.png").exists());
+        let mut providers = AssetProviders::built_in();
+        providers.register(std::sync::Arc::new(RateLimited { picture: false }));
+        let mut session = crate::testing::session();
+        session.settings.assets.image_model = Some("flux-schnell".into());
+        let e = crate::Engine::new(session);
+        e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
+        e.session().ext.insert(std::sync::Arc::new(AssetKeys([("fal".to_string(), "k-1".to_string())].into())));
+        e.session().ext.insert(std::sync::Arc::new(providers));
+        let err = e
+            .call(
+                "assets_model_generate",
+                json!({"image": "app/Assets/source.png", "save_as": "Assets/crate.glb"}),
+                crate::CallOptions::new(crate::Caller::Mcp),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(err.code, ErrorCode::OverLimit, "{err:?}");
+        assert!(err.retryable, "no picture was made for this call");
+        assert!(!err.message.contains("picture was made and paid for"), "{err:?}");
+        assert!(w.assets().is_empty());
+    }
+
     #[test]
     fn a_key_for_another_provider_doesnt_pay_this_one() {
         let (_d, w) = ws();
@@ -591,18 +676,6 @@ mod tests {
                     )
                 } else if line.starts_with("GET /view") {
                     ("image/png", b"comfy-png".to_vec())
-                } else if line.starts_with("GET /system_stats") {
-                    (
-                        "application/json",
-                        json!({"system": {"comfyui_version": "0.3.10"}, "devices": [{"name": "cuda:0 NVIDIA GeForce RTX 3060 : cudaMallocAsync"}]})
-                            .to_string()
-                            .into_bytes(),
-                    )
-                } else if line.starts_with("GET /object_info/CheckpointLoaderSimple") {
-                    (
-                        "application/json",
-                        json!({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["a.safetensors"], {}]}}}}).to_string().into_bytes(),
-                    )
                 } else {
                     ("text/plain", b"no".to_vec())
                 };
@@ -710,21 +783,10 @@ mod tests {
     }
 
     #[test]
-    fn the_comfyui_check_tool_reads_the_server_and_falls_back_to_settings() {
-        let (_d, w) = ws();
-        let base = comfy_server();
-        let e = comfy_engine(&w, &base, "");
-        for params in [json!({}), json!({"address": base})] {
-            let ToolOutput::Value(v) = e.call("assets_comfyui_check", params, crate::CallOptions::new(crate::Caller::Mcp)).unwrap() else { panic!() };
-            assert_eq!(
-                (v["version"].as_str(), v["checkpoints"][0].as_str(), v["devices"][0].as_str()),
-                (Some("0.3.10"), Some("a.safetensors"), Some("NVIDIA GeForce RTX 3060"))
-            );
-            assert_eq!(v["words"], "ComfyUI 0.3.10 · NVIDIA GeForce RTX 3060 · 1 checkpoint");
-        }
-        let none = crate::Engine::new(crate::testing::session());
-        let err = none.call("assets_comfyui_check", json!({}), crate::CallOptions::new(crate::Caller::Mcp)).err().unwrap();
-        assert_eq!(err.code, ErrorCode::BadSettings);
+    fn connection_check_is_not_an_automation_tool() {
+        let e = crate::Engine::new(crate::testing::session());
+        let err = e.call("assets_comfyui_check", json!({}), crate::CallOptions::new(crate::Caller::Mcp)).unwrap_err();
+        assert_eq!(err.message, "No tool named assets_comfyui_check");
     }
 
     #[test]
@@ -738,6 +800,13 @@ mod tests {
             e.call("assets_image_generate", json!({"prompt": "a crate", "save_as": "crate.png"}), crate::CallOptions::new(crate::Caller::Mcp)).err().unwrap();
         assert_eq!(err.code, ErrorCode::NoPermission, "a key alone isn't the person's choice");
         assert!(err.remediation.unwrap_or_default().contains("simple shapes"));
+        // Keyless pictures must follow the same opt-in. An unset address keeps this test
+        // offline even if a regression lets the call reach provider settings validation.
+        let comfy = comfy_engine(&w, "", "test-checkpoint");
+        let err = comfy
+            .call("assets_image_generate", json!({"prompt": "a crate", "save_as": "crate.png"}), crate::CallOptions::new(crate::Caller::Mcp))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NoPermission, "a keyless provider does not grant project permission");
         assert!(w.assets().is_empty() && Inbox::new(w.inbox_dir()).pending().is_empty(), "nothing asked or spent");
     }
 

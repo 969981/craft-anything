@@ -84,6 +84,8 @@ fn first_run_walks_through_four_screens() {
     h.run_steps(3);
     assert_eq!(h.state().state.first_run, FirstRunStep::Brain);
     assert_eq!(h.state().settings.mode, Mode::Beginner);
+    h.get_by_label("No AI for now").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("No AI for now").click();
     h.run_steps(3);
     assert_eq!(h.state().state.first_run, FirstRunStep::Purpose);
@@ -127,18 +129,20 @@ fn first_run_shows_messages() {
     let _ = h.get_by_label("Couldn't reach the server");
 }
 
-/// #231: at the smallest window the app allows, Purpose's Continue was below the window with
-/// nothing to scroll; it scrolls into view above the footer and works.
+/// #231: at the smallest window the app allows, Purpose's footer navigation is already in
+/// view, without scrolling the step, and Continue still advances the guide.
 #[test]
 fn first_run_continue_is_reachable_at_the_smallest_window() {
     let (w, hgt) = (760.0, 520.0);
     let mut h = harness_sized(egui::vec2(w, hgt), || demo::app(demo::engine(Mode::Beginner, false)));
     h.state_mut().state.first_run = FirstRunStep::Purpose;
     h.run_steps(3);
-    h.get_by_label("Continue").scroll_to_me();
-    h.run_steps(3);
-    let r = h.get_by_label("Continue").rect();
-    assert!(r.top() >= 0.0 && r.bottom() <= hgt - 48.0, "Continue at {r:?} isn't in view above the footer");
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, hgt));
+    let back = h.get_by_label("Back").rect();
+    let next = h.get_by_label("Continue").rect();
+    assert!(viewport.contains_rect(back), "Back is clipped by the viewport: {back:?}");
+    assert!(viewport.contains_rect(next), "Continue is clipped by the viewport: {next:?}");
+    assert!(back.right() < next.left(), "Back and Continue overlap");
     h.get_by_label("Continue").click();
     h.run_steps(3);
     assert_eq!(h.state().state.first_run, FirstRunStep::Done);
@@ -442,12 +446,15 @@ fn a_projects_conversation_and_place_come_back_after_a_restart() {
 
     // One session: a conversation on the project, then the app closes.
     let mut first = demo::app(demo::engine(Mode::Beginner, true));
-    first.open_workspace(ws);
+    first.open_workspace(ws.clone());
     first.state.feed.push(FeedItem::User(UserItem::Text("Make it faster".into())));
     first.state.feed.push(FeedItem::Agent { text: "Done: the snake moves faster now.".into(), streaming: true });
     // A run keeps the feed in the project folder (here, as one would have).
     let root = first.workspace.as_ref().unwrap().root.clone();
-    craft_anything_ai::rebuild::feed::save(&root, &first.state.feed).unwrap();
+    let mut saved = craft_anything_ai::rebuild::feed::load_for_write(&ws);
+    saved.clear();
+    saved.extend(first.state.feed.clone());
+    craft_anything_ai::rebuild::feed::save(&root, &mut saved).unwrap();
     let mut storage = Mem(Default::default());
     eframe::App::save(&mut first, &mut storage);
 
@@ -3899,6 +3906,81 @@ fn with_nothing_to_build_with_start_offers_what_was_found_instead_of_a_dead_end(
     h.get_by_label("Build with Claude Code");
 }
 
+/// #2470: at 1366 x 768 a start dialog with several detected agents was taller than the window,
+/// leaving its choices and buttons below the bottom edge with no way to scroll to them.
+#[test]
+fn a_tall_start_dialog_scrolls_at_1366_by_768() {
+    use craft_anything_ai::{BackendConfig, BackendKind, Detected};
+    use craft_anything_ui_egui::state::Modal;
+    let mut h = harness_sized(egui::vec2(1366.0, 768.0), || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.detected = Some(
+            (0..10)
+                .map(|i| Detected {
+                    suggestion: BackendConfig {
+                        name: format!("Agent {i}"),
+                        kind: BackendKind::AgentCli,
+                        model: "claude-code".into(),
+                        base_url: None,
+                        ssh_host: None,
+                        enabled: true,
+                    },
+                    reason: String::new(),
+                    needs_key: false,
+                })
+                .collect(),
+        );
+        a.state.modal = Some(Modal::NeedBuilder { start: true });
+        a
+    });
+    h.run_steps(5);
+    h.get_by_label("Build with Agent 9").scroll_to_me();
+    h.run_steps(3);
+    // The dialog's own viewport, not the window: an agent clipped by the scroll area must fail.
+    let viewport = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("craft-modal-clip"))).expect("the dialog viewport was recorded");
+    let agent = h.get_by_label("Build with Agent 9").rect();
+    assert!(viewport.contains_rect(agent), "the last agent at {agent:?} is outside the dialog viewport {viewport:?}");
+    h.get_by_label("Cancel").scroll_to_me();
+    h.run_steps(3);
+    let viewport = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("craft-modal-clip"))).expect("the dialog viewport was recorded");
+    let cancel = h.get_by_label("Cancel").rect();
+    assert!(viewport.contains_rect(cancel), "Cancel at {cancel:?} is outside the dialog viewport {viewport:?}");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert_eq!(h.state().state.modal, None);
+}
+
+/// The engine dialog opens while its inventory is still being looked up. When the inventory
+/// arrives, the same dialog must use the new room instead of the short first frame's viewport.
+#[test]
+fn an_engine_dialog_uses_the_room_that_arrives_with_its_inventory() {
+    use craft_anything_engines::game::Builder;
+    use craft_anything_ui_egui::state::Modal;
+    let mut h = harness_sized(egui::vec2(1366.0, 768.0), || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.game_engines = None;
+        a.state.modal = Some(Modal::Engine(Builder::Unreal));
+        a
+    });
+    h.run_steps(3);
+    assert_eq!(h.state().state.modal, Some(Modal::Engine(Builder::Unreal)));
+    h.state_mut().game_engines = Some(Default::default());
+    h.run_steps(4);
+    h.get_by_label("Get Unreal Engine");
+    assert_eq!(h.state().state.modal, Some(Modal::Engine(Builder::Unreal)), "the same dialog grew");
+    let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("craft-modal-clip"))).expect("the dialog viewport was recorded");
+    assert!(clip.height() >= 300.0, "the grown dialog's viewport is only {} points tall", clip.height());
+    let close = h.query_all_by_label("Close").max_by(|a, b| a.rect().bottom().total_cmp(&b.rect().bottom())).expect("a Close button");
+    close.scroll_to_me();
+    h.run_steps(3);
+    let close = h.query_all_by_label("Close").max_by(|a, b| a.rect().bottom().total_cmp(&b.rect().bottom())).expect("a Close button");
+    let rect = close.rect();
+    assert!(clip.contains_rect(rect), "the dialog's Close at {rect:?} is outside its viewport {clip:?}");
+    close.click();
+    h.run_steps(2);
+    assert_eq!(h.state().state.modal, None);
+}
+
 /// #259: with only the Claude desktop app installed, the dialog says that building needs Claude
 /// Code apart from it, instead of only "No coding agent was found".
 #[test]
@@ -4262,6 +4344,65 @@ fn advanced_mode_keeps_projects_and_their_questions_in_sight() {
     h.run_steps(3);
     assert_eq!(h.state().state.screen, Screen::Project, "back to the open project");
     h.get_by_label("Allow once");
+}
+
+#[test]
+fn opening_a_same_content_copy_keeps_the_target_and_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.txt");
+    let copy = dir.path().join("copy.txt");
+    std::fs::write(&original, "the same target content").unwrap();
+    std::fs::copy(&original, &copy).unwrap();
+    let first = original.clone();
+    let mut h = harness(move || {
+        let mut app = demo::app(demo::engine(Mode::Experienced, true));
+        demo::deep(&mut app);
+        app.open_path(first);
+        app
+    });
+    assert!(wait(&mut h, |a| a.view.active_target().is_some_and(|t| t.path == original)));
+    h.state_mut().state.chat.push(ChatItem::User("Keep this question".into()));
+    h.state_mut().open_path(copy.clone());
+    assert!(wait(&mut h, |a| a.settings.recent.first() == Some(&copy)), "the second open completed");
+    assert_eq!(h.state().view.active_target().unwrap().path, original);
+    assert!(h.state().state.chat.iter().any(|item| matches!(item, ChatItem::User(text) if text == "Keep this question")));
+}
+
+#[test]
+fn opening_the_workbench_from_a_project_opens_its_own_target() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_ui_egui::state::Fill;
+    let d = tempfile::tempdir().unwrap();
+    let other = d.path().join("other.txt");
+    std::fs::write(&other, "something else that was open").unwrap();
+    let path = d.path().join("notes.jar");
+    std::fs::write(&path, craft_anything_testkit::java::notes_jar()).unwrap();
+    // A project of its own, beside the target it was started from.
+    let projects = d.path().join("projects");
+    let ws = Workspace::create(&projects, "Notes", "Rebuild this app", TargetRef::Local { path: path.clone() }).unwrap();
+    let first = other.clone();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Experienced, true));
+        demo::deep(&mut a);
+        a.open_path(first);
+        a
+    });
+    assert!(wait(&mut h, |a| a.view.active_target().is_some_and(|t| t.path == other)), "the other file is open");
+    h.state_mut().state.rail = RailKind::Classes;
+    h.state_mut().open_workspace(ws);
+    h.run_steps(3);
+    assert_eq!(h.state().state.screen, Screen::Project);
+    h.get_by_label("Open in the workbench").click();
+    assert!(
+        wait(&mut h, |a| a.state.screen == Screen::Workbench && a.view.active_target().is_some_and(|t| t.path == path)),
+        "the workbench shows the project's own target"
+    );
+    // Its class list comes from the jar's own tool, not the one for the file shown before.
+    assert!(
+        wait(&mut h, |a| matches!(a.state.lists.get(&RailKind::Classes), Some(Fill::Ready(e)) if e.operation == "java_classes_find")),
+        "{:?}",
+        h.state().state.lists.get(&RailKind::Classes)
+    );
 }
 
 #[test]

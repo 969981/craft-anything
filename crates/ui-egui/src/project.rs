@@ -1102,6 +1102,13 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
                 .clicked()
         {
             app.state.screen = Screen::Workbench;
+            // The workbench shows the target that's open, so open the project's own one first, unless
+            // it already is (#1107). A website keeps what's open: it isn't looked inside like this,
+            // and nor is anything in Clean room.
+            match &ws.manifest.target {
+                TargetRef::Local { path } if app.settings.deep_mode && app.view.active_target().is_none_or(|t| t.path != *path) => app.open_path(path.clone()),
+                _ => app.ensure_rail_loaded(),
+            }
         }
         crate::manage::delete_row(app, ui, ws);
     });
@@ -2901,7 +2908,10 @@ mod tests {
         .unwrap();
         ws.manifest.stack = "Godot".into();
         ws.save().unwrap();
-        craft_anything_ai::rebuild::feed::save(&ws.root, &[FeedItem::User(UserItem::Text("earlier message".into()))]).unwrap();
+        let mut original = craft_anything_ai::rebuild::feed::load_for_write(&ws);
+        original.clear();
+        original.push(FeedItem::User(UserItem::Text("earlier message".into())));
+        craft_anything_ai::rebuild::feed::save(&ws.root, &mut original).unwrap();
         let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
         let local = BackendConfig {
             name: "Local".into(),

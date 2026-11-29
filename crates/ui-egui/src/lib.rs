@@ -657,6 +657,7 @@ pub struct CraftApp {
     view_dirty: bool,
     last_view: Option<Instant>,
     applied_theme: Option<ThemeKind>,
+    applied_ui_scale: Option<f32>,
     /// The system's light or dark appearance, read each frame: the System theme follows it.
     system_theme: Option<egui::Theme>,
     started: bool,
@@ -770,6 +771,7 @@ impl CraftApp {
             view_dirty: true,
             last_view: None,
             applied_theme: None,
+            applied_ui_scale: None,
             system_theme: None,
             started: false,
         };
@@ -2133,6 +2135,11 @@ impl CraftApp {
             theme::apply(ctx, want);
             self.applied_theme = Some(want);
         }
+        let want_scale = bounded_zoom(self.settings.ui_scale);
+        if self.applied_ui_scale != Some(want_scale) {
+            ctx.set_zoom_factor(want_scale);
+            self.applied_ui_scale = Some(want_scale);
+        }
         self.take_finished_jobs();
         if let Some(url) = self.open_url.take() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -2390,7 +2397,7 @@ impl CraftApp {
         });
         let next = bounded_zoom(asked);
         if next != zoom {
-            ctx.set_zoom_factor(next);
+            self.set_ui_scale(ctx, next);
         }
         if esc {
             if self.state.palette.open {
@@ -2419,6 +2426,17 @@ pub fn bounded_zoom(zoom: f32) -> f32 {
         return 1.0;
     }
     ((zoom * 10.0).round() / 10.0).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end())
+}
+
+impl CraftApp {
+    /// Applies a new whole-app UI scale factor, persists it in settings, and updates the egui zoom.
+    pub(crate) fn set_ui_scale(&mut self, ctx: &egui::Context, scale: f32) {
+        let next = bounded_zoom(scale);
+        self.settings.ui_scale = next;
+        self.applied_ui_scale = Some(next);
+        ctx.set_zoom_factor(next);
+        self.settings_changed();
+    }
 }
 
 /// The 256 px app icon.

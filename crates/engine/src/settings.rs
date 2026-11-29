@@ -97,6 +97,8 @@ pub struct Settings {
     /// `system` (follow the system's light or dark appearance, the default), `studio` (dark) or
     /// `studio-light`.
     pub theme: String,
+    /// Whole-app UI scale factor (`0.5`..=`2.0`, default `1.0`).
+    pub ui_scale: f32,
     /// UI language (BCP 47), empty = system.
     pub language: String,
     pub first_run_done: bool,
@@ -220,6 +222,7 @@ impl Default for Settings {
             mode: Mode::Beginner,
             deep_mode: false,
             theme: "system".into(),
+            ui_scale: 1.0,
             language: String::new(),
             first_run_done: false,
             engines: EngineSettings::default(),

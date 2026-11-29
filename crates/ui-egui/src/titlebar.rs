@@ -124,6 +124,47 @@ fn window_button(ui: &mut Ui, icon: &str, tip: &str, close: bool) -> egui::Respo
     resp.on_hover_text(tr(tip))
 }
 
+/// Compact UI scale pill in the top-right corner; clicking opens quick +/- and preset steps.
+fn ui_scale_control(app: &mut CraftApp, ui: &mut Ui, s: f32) {
+    let t = Tokens::get(ui.ctx());
+    let current = crate::bounded_zoom(app.settings.ui_scale);
+    let pct = (current * 100.0).round() as i32;
+    let label = format!("{pct}%");
+    let btn = egui::Button::new(RichText::new(&label).size(theme::CAPTION * s).color(t.text_dim))
+        .fill(t.raised)
+        .stroke(egui::Stroke::new(s, t.card_border))
+        .corner_radius(t.r_sm())
+        .min_size(Vec2::new(46.0 * s, (CONTROL - 4.0) * s));
+    let resp = ui.add(btn).on_hover_text(tr("UI scale"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr("UI scale")));
+    egui::Popup::from_toggle_button_response(&resp).show(|ui| {
+        ui.set_min_width(140.0);
+        ui.horizontal(|ui| {
+            let can_dec = current > *crate::ZOOM_RANGE.start() + 0.01;
+            let can_inc = current < *crate::ZOOM_RANGE.end() - 0.01;
+            if ui.add_enabled(can_dec, egui::Button::new("−").min_size(Vec2::new(28.0, 24.0))).clicked() {
+                app.set_ui_scale(ui.ctx(), current - 0.1);
+            }
+            if ui.add(egui::Button::new(tr("Reset")).min_size(Vec2::new(56.0, 24.0))).clicked() {
+                app.set_ui_scale(ui.ctx(), 1.0);
+                ui.close();
+            }
+            if ui.add_enabled(can_inc, egui::Button::new("+").min_size(Vec2::new(28.0, 24.0))).clicked() {
+                app.set_ui_scale(ui.ctx(), current + 0.1);
+            }
+        });
+        ui.separator();
+        for scale in [0.8_f32, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.8, 2.0] {
+            let active = (current - scale).abs() < 0.01;
+            let item_label = format!("{}%", (scale * 100.0).round() as i32);
+            if widgets::menu_item(ui, active, item_label).clicked() {
+                app.set_ui_scale(ui.ctx(), scale);
+                ui.close();
+            }
+        }
+    });
+}
+
 /// Draws the bar: the app mark and what's open on the left, the switches, settings and (off
 /// macOS) the window buttons on the right. Empty parts move the window; a double-click zooms it.
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
@@ -205,6 +246,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 });
                 rule(ui);
             }
+            ui_scale_control(app, ui, s);
+            rule(ui);
             if let Some((title, fraction, message)) = download {
                 if download_pill(ui, &title, fraction).on_hover_text(message).clicked() {
                     app.state.modal = Some(match app.engine_flow.job {

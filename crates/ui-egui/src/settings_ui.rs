@@ -309,6 +309,32 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             app.settings_changed();
         }
     });
+    row(ui, "UI scale", "Scales the entire app interface (also Ctrl/Cmd + and −).", |ui| {
+        let current = crate::bounded_zoom(app.settings.ui_scale);
+        let pct = (current * 100.0).round() as i32;
+        ui.horizontal(|ui| {
+            let can_dec = current > *crate::ZOOM_RANGE.start() + 0.01;
+            let can_inc = current < *crate::ZOOM_RANGE.end() - 0.01;
+            if ui.add_enabled(can_dec, egui::Button::new("−").min_size(Vec2::new(28.0, 26.0))).clicked() {
+                app.set_ui_scale(ui.ctx(), current - 0.1);
+            }
+            widgets::dropdown("ui-scale").selected_text(format!("{pct}%")).show_ui(ui, |ui| {
+                for scale in [0.5_f32, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.8, 2.0] {
+                    let active = (current - scale).abs() < 0.01;
+                    let item_label = format!("{}%", (scale * 100.0).round() as i32);
+                    if widgets::menu_item(ui, active, item_label).clicked() {
+                        app.set_ui_scale(ui.ctx(), scale);
+                    }
+                }
+            });
+            if ui.add_enabled(can_inc, egui::Button::new("+").min_size(Vec2::new(28.0, 26.0))).clicked() {
+                app.set_ui_scale(ui.ctx(), current + 0.1);
+            }
+            if (current - 1.0).abs() >= 0.01 && widgets::secondary(ui, None, "Reset").clicked() {
+                app.set_ui_scale(ui.ctx(), 1.0);
+            }
+        });
+    });
     // A choice of one isn't a choice: the row appears once there's a second language.
     if LANGUAGES.len() > 1 {
         language(app, ui);

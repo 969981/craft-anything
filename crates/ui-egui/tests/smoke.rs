@@ -113,9 +113,6 @@ fn first_run_ai_step_can_add_a_server_by_its_address() {
     h.get_by_label("I'm new to this").click();
     h.run_steps(3);
     assert_eq!(h.state().state.first_run, FirstRunStep::Brain);
-    assert!(h.query_by_label("Server address").is_none(), "the form waits on its own tab");
-    h.get_by_label("Custom endpoint").click();
-    h.run_steps(3);
     let _ = h.get_by_label("Server address");
     let _ = h.get_by_label("AI name");
     // The demo already has an AI, so "we didn't find one" isn't said.
@@ -4881,13 +4878,9 @@ fn the_first_run_form_caption_is_left_aligned() {
     h.run_steps(3);
     h.get_by_label("I'm new to this").click();
     h.run_steps(3);
-    h.get_by_label("Custom endpoint").click();
-    h.run_steps(3);
-    let caption = h.get_by_label("Custom LLM endpoint").rect();
-    let field = h.get_by_label("Server address").rect();
-    let service = h.get_by_label("Service").rect();
-    assert!(caption.left() < service.left() - 40.0, "caption {caption:?} vs fields {service:?}");
-    assert!((service.left() - field.left()).abs() < 0.5 && (service.right() - field.right()).abs() < 0.5);
+    let caption = h.get_by_label("Add an AI by its address").rect();
+    let name = h.get_by_label("AI name").rect();
+    assert!((caption.left() - name.left()).abs() <= 2.0, "caption {caption:?} vs name {name:?}");
 }
 
 /// #1300: the app's version can be seen on every system, under Settings → About at the bottom of

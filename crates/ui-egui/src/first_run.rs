@@ -1,7 +1,7 @@
 //! First run: Welcome → Who builds (and answers) → Purpose → Done. Four short screens, all
 //! skippable. Making something needs a builder, so that's what the AI step sets up first.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::state::FirstRunStep;
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, icons, widgets};

@@ -21,12 +21,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     // its bar belongs at the edge of the window, not at the edge of the column.
     let mut scroll_ui = ui.new_child(egui::UiBuilder::new().id_salt("first-run-body").max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
     scroll_ui.set_clip_rect(ui.clip_rect().intersect(body));
-    egui::ScrollArea::vertical()
-        .id_salt(step.index())
-        .auto_shrink([false, false])
-        .max_height(body.height())
-        .min_scrolled_height(0.0)
-        .show(&mut scroll_ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(step.index()).auto_shrink([false, false]).max_height(body.height()).min_scrolled_height(0.0).show(
+        &mut scroll_ui,
+        |ui| {
             ui.add_space(((body.height() - 500.0) / 2.0).clamp(theme::space::SM, theme::space::XXL));
             let mut column = ui.available_rect_before_wrap();
             let width = (column.width() - 2.0 * theme::space::LG).clamp(1.0, 640.0);
@@ -43,7 +40,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(theme::space::MD);
-        });
+        },
+    );
 
     show_footer(app, ui, footer, step);
 }
@@ -52,11 +50,7 @@ fn show_footer(app: &mut CraftApp, ui: &mut Ui, footer: egui::Rect, step: FirstR
     let t = Tokens::get(ui.ctx());
     let track = egui::Rect::from_min_size(egui::pos2(footer.left(), footer.bottom() - 2.0), Vec2::new(footer.width(), 2.0));
     ui.painter().rect_filled(track, 0.0, t.separator);
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(track.min, Vec2::new(track.width() * (step.index() + 1) as f32 / 4.0, track.height())),
-        0.0,
-        t.accent,
-    );
+    ui.painter().rect_filled(egui::Rect::from_min_size(track.min, Vec2::new(track.width() * (step.index() + 1) as f32 / 4.0, track.height())), 0.0, t.accent);
     let row = footer.shrink2(egui::vec2(theme::space::LG.min(footer.width() / 4.0), theme::space::XS.min(footer.height() / 2.0)));
     let (mut progress_left, mut progress_right) = (row.left(), row.right());
     let navigation = match step {
@@ -65,17 +59,13 @@ fn show_footer(app: &mut CraftApp, ui: &mut Ui, footer: egui::Rect, step: FirstR
         FirstRunStep::Welcome | FirstRunStep::Done => None,
     };
     if let Some((prev, next)) = navigation {
-        let mut back_ui = ui.new_child(
-            egui::UiBuilder::new().id_salt("first-run-back").max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
+        let mut back_ui = ui.new_child(egui::UiBuilder::new().id_salt("first-run-back").max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let back = widgets::secondary(&mut back_ui, None, "Back");
         progress_left = back.rect.right() + theme::space::SM;
         if back.clicked() {
             app.state.first_run = prev;
         }
-        let mut next_ui = ui.new_child(
-            egui::UiBuilder::new().id_salt("first-run-next").max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
+        let mut next_ui = ui.new_child(egui::UiBuilder::new().id_salt("first-run-next").max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
         let next_button = widgets::primary(&mut next_ui, "Continue");
         progress_right = next_button.rect.left() - theme::space::SM;
         if next_button.clicked() {

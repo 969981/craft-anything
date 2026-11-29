@@ -200,7 +200,6 @@ Build with {name} instead	בנייה עם {name} במקום
 Build without it	בנייה בלעדיו
 Builder's questions:	שאלות הבונה:
 Building	בתהליך בנייה
-Building needs a coding agent on this computer (Claude Code, Codex or Gemini CLI: install one and sign in to it once in its own window), or an AI with an API key. Craft Anything never sees your account.	הבנייה דורשת סוכן תכנות במחשב זה (Claude Code, Codex או Gemini CLI: יש להתקין אחד ולהתחבר אליו פעם אחת בחלון שלו), או AI עם מפתח API. Craft Anything לעולם אינה רואה את החשבון שלך.
 Building needs a coding agent such as Claude Code, or an AI with an API key.	הבנייה דורשת סוכן תכנות כמו Claude Code, או AI עם מפתח API.
 Builds	תהליכי בנייה
 Builds and answers may use it again.	אפשר להשתמש בו שוב בתהליכי בנייה ובתשובות.
@@ -742,7 +741,6 @@ Not compared yet: {what}	עדיין לא הושווה: {what}
 Not installed	לא מותקן
 Not now	לא עכשיו
 Nothing allowed yet.	עדיין לא אושרה אף פעולה.
-Nothing can build yet: install Claude Code (and sign in to it once), or add an AI with an API key below.	עדיין אי אפשר לבנות דבר: יש להתקין את Claude Code (ולהתחבר אליו פעם אחת), או להוסיף AI עם מפתח API למטה.
 Nothing found	לא נמצא דבר
 Nothing inside it is read.	שום דבר מתוכו אינו נקרא.
 Nothing inside it is read; Craft Anything works from what you can see. Your version gets its own art.	שום דבר מתוכו אינו נקרא; Craft Anything עובדת מתוך מה שאפשר לראות. הגרסה שלך מקבלת גרפיקה משלה.
@@ -1416,7 +1414,6 @@ your files there are the app, edited in place	הקבצים שלך שם הם הא
 ← Back	← חזרה
 ↑↓ to move · Enter to run · Esc to close	↑↓ לניווט · Enter להפעלה · Esc לסגירה
 Providers	ספקים
-Harnesses	סוכנים
 Nothing of this kind was found.	לא נמצא דבר מסוג זה.
 Another model	מודל אחר
 Fold a project's plan	קיפול תוכנית הפרויקט
@@ -1442,7 +1439,7 @@ Hide others	הסתרת אחרים
 Show all	הצגת הכול
 Close window	סגירת חלון
 Full screen	מסך מלא
-Zoom	הגדל/הקטן
+Zoom	זום
 Bring all to front	הבאת הכול לחזית
 Drag to give the plan more or less room; double-click to reset	גרירה נותנת לתוכנית יותר או פחות מקום; לחיצה כפולה מאפסת
 Copy the message	העתקת ההודעה
@@ -1532,7 +1529,6 @@ OpenAI API	OpenAI API
 OpenRouter	OpenRouter
 Gemini API	Gemini API
 Coding agent	סוכן תכנות
-Nothing found yet. We look for API keys, local model servers (llama.cpp, LM Studio) and agent apps you already have. One on another port or computer can be added on the Custom endpoint tab.	לא נמצא דבר עדיין. אנו מחפשים מפתחות API, שרתי מודלים מקומיים (llama.cpp, LM Studio) ויישומי סוכנים שכבר מותקנים. ניתן להוסיף שרת בפורט או במחשב אחר בלשונית נקודת קצה מותאמת.
 You can add a Claude, ChatGPT or OpenRouter key, a local model (llama.cpp, LM Studio) or an agent you already use, later in Settings → AI. A server by its address goes on the Custom endpoint tab.	ניתן להוסיף מפתח של Claude, ChatGPT או OpenRouter, מודל מקומי (llama.cpp, LM Studio) או סוכן קיים בהמשך תחת הגדרות → AI. שרת לפי כתובת נוסף בלשונית נקודת קצה מותאמת.
 Checkpoint	נקודת ביקורת (Checkpoint)
 Workflow	תהליך עבודה

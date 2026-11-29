@@ -171,7 +171,7 @@ fn brain(app: &mut CraftApp, ui: &mut Ui) {
                 icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
                 crate::i18n::rich_label(
                     ui,
-                    &tr("Nothing can build yet: install Claude Code (and sign in to it once), or add an AI with an API key below."),
+                    &tr("Nothing can build yet: install a coding agent such as Claude Code, Codex or Gemini CLI and sign in to it once (many sign in with your own subscription, so no API key is needed), or add an API key below."),
                     |r| r.color(t.text_dim),
                 );
             }
@@ -191,6 +191,7 @@ fn brain(app: &mut CraftApp, ui: &mut Ui) {
             tab
         })
         .inner;
+    crate::detect_tabs::blurb(ui, tab);
     if app.detecting {
         ui.horizontal_wrapped(|ui| {
             ui.add(crate::widgets::Spinner::new().color(t.accent));
@@ -215,9 +216,11 @@ fn brain(app: &mut CraftApp, ui: &mut Ui) {
                     icons::show(ui, "radar", theme::icon::XL, t.text_faint);
                     ui.vertical(|ui| {
                         crate::i18n::rich_label(ui, &tr("We didn't find an AI on this computer yet"), |r| r.font(theme::medium(theme::BODY)));
-                        crate::i18n::rich_label(ui, &tr("Any engine that speaks the OpenAI API, such as llama.cpp, or a hosted service with its key."), |r| {
-                            r.color(t.text_dim)
-                        });
+                        crate::i18n::rich_label(
+                            ui,
+                            &tr("Install a coding agent such as Claude Code, Codex or Gemini CLI and sign in to it once, then press Look again. Many sign in with your own subscription, so no API key is needed. Or add any engine that speaks the OpenAI API, such as llama.cpp, or a hosted service with its key."),
+                            |r| r.color(t.text_dim),
+                        );
                     });
                 });
             });

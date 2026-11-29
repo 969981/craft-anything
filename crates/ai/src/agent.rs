@@ -1558,6 +1558,7 @@ pub(crate) mod tests {
             max_turns: 10,
             context_tokens: 0,
             tools: Default::default(),
+            vision: Default::default(),
         };
         let mut c = ApiConversation::start(host, vec![slot], LoopConfig { beginner: true, ..LoopConfig::default() }).unwrap();
         c.send("look");
@@ -1590,6 +1591,7 @@ pub(crate) mod tests {
                 max_turns: 2,
                 context_tokens: 0,
                 tools: Default::default(),
+                vision: Default::default(),
             };
             let mut c = ApiConversation::start(host, vec![slot], LoopConfig { lean_for_local: builder, ..Default::default() }).unwrap();
             c.send("Build it");

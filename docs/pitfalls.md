@@ -895,7 +895,8 @@ replace one (#1398).
 
 A Cargo library can be declared only for the build target (`[target.'cfg(windows)'.dependencies]`,
 or a target triple). Read the tables the host selects as well as `[dependencies]`, and leave the
-ones for another target out so their libraries aren't taken for installed.
+ones for another target out so their libraries aren't taken for installed. `target_env` can be
+the empty string (macOS, for one); read it as a known value so `not(target_env = "")` can hold.
 
 **More than one way to build the engine.** The CLI's `commands` listing built its own engine
 from default settings, so it missed the plugins (and the person's settings) every other command

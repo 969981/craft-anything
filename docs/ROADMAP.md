@@ -2384,6 +2384,10 @@ Gaps found while using the app for real projects.
       — claimed: arloo, branch docs/r2.9-italian-ui
 - [x] Italian integration guides for Claude Code, Codex, Copilot, Grok Build and OpenCode,
       plus licences, stable tool ids, the 311-tool catalog and an index with source revisions (#2601)
+- [x] Italian operational references for formats, extension points, design, localisation, releases,
+      tool verification, contributing and security; source-mapped pending translation review guide (#2601)
+- [x] Make snapshot dropdown/Help selectors follow the selected UI language; reproduce all
+      47 Italian scenes in both themes and the English interactive scenes (#2601)
 - [ ] Activate the prepared Italian awaiting translations with coordinated main-catalog keys;
       include the Raw agent stream and Accessibility floor settings rows and help in coverage.
 - [ ] Vietnamese letters with stacked marks (ạ ả ấ ế ơ ư ữ…) aren't in the bundled Figtree or egui's

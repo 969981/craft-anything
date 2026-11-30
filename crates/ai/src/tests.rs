@@ -831,7 +831,7 @@ fn only_a_program_that_names_grok_is_saved_for_grok_build() {
     for refused in [other.as_str(), failing.as_str()] {
         let err = h.add_backend_with(entry(refused), None).unwrap_err();
         assert_eq!(err.code, ErrorCode::BadInput, "{err:?}");
-        assert!(!h.options().contains_key("Grok"),"nothing is added for {refused}");
+        assert!(!h.options().contains_key("Grok"), "nothing is added for {refused}");
     }
     h.add_backend_with(entry(&grok), None).unwrap();
     for refused in [other.as_str(), failing.as_str()] {

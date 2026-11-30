@@ -1,6 +1,6 @@
 # it: original Italian UI translations (informal "tu"). Licensed MIT OR Apache-2.0.
 # UTF-8: English source<TAB>translation. Keep placeholders and escapes intact.
-Default (its own settings)	Predefinito (le tue impostazioni)
+Default (its own settings)	Predefinito (le proprie impostazioni)
 OpenCode default	Predefinito di OpenCode
 Model default	Modello predefinito
 Thinking depth	Profondità di ragionamento
@@ -67,7 +67,7 @@ A program, an app bundle, an APK, a JavaScript bundle, a folder… or drop it on
 A recording of network traffic	Una registrazione del traffico di rete
 A region of a program as it sits in memory while running.	Una zona di un programma così come sta in memoria mentre è in esecuzione.
 A region of a program file with one purpose: code, text, pictures, settings.	Una zona di un file di programma con uno scopo: codice, testo, immagini, impostazioni.
-A rule of thumb. Usually right, sometimes wrong, so we label the result as a best guess.	Una regola pratica. Di solito giusta, a volte no, quindi segniamo il risultato come ipotesi migliore.
+A rule of thumb. Usually right, sometimes wrong, so we label the result as a best guess.	Una regola pratica. Di solito corretta, ma non sempre: per questo indichiamo il risultato come ipotesi plausibile.
 A saved, checkable record of something we found, with how sure we are and where we found it.	Una registrazione salvata e verificabile di qualcosa che abbiamo trovato, con quanto ne siamo sicuri e dove l'abbiamo trovata.
 A script or web page	Uno script o una pagina web
 A set of commands a program offers to other programs.	Un insieme di comandi che un programma offre agli altri programmi.
@@ -183,8 +183,8 @@ Auto mode	Modalità automatica
 Automatic	Automatico
 Automatic ({name})	Automatico ({name})
 Back	Indietro
-Best guess	Ipotesi migliore
-Best guess: a reasonable reading, but not proven.	Ipotesi migliore: una lettura ragionevole, ma non dimostrata.
+Best guess	Ipotesi plausibile
+Best guess: a reasonable reading, but not proven.	Ipotesi plausibile: una lettura ragionevole, ma non dimostrata.
 Binary layout	Disposizione binaria
 Blocked	Bloccato
 Bookmark	Segnalibro
@@ -203,7 +203,7 @@ Building	In costruzione
 Building needs a coding agent such as Claude Code, or an AI with an API key.	Per costruire serve un agente di codice come Claude Code, oppure un'IA con una chiave API.
 Builds	Costruzioni
 Builds and answers may use it again.	Costruzioni e risposte possono usarlo di nuovo.
-Builds at once	Costruisce subito
+Builds at once	Build simultanee
 Builds keep going without stopping to ask you before an action. The builder still never deletes outside its project, changes system settings or publishes anything, and stays within each project's asset budget.	Le costruzioni vanno avanti senza fermarsi a chiederti prima di un'azione. Il costruttore comunque non cancella nulla fuori dal suo progetto, non cambia le impostazioni di sistema e non pubblica nulla, e resta nel budget degli asset di ogni progetto.
 Builds use this one. Click to choose automatically again.	Le costruzioni usano questa. Clicca per tornare a scegliere in automatico.
 Built by	Costruito da
@@ -313,7 +313,7 @@ Craft Anything can't build with {engine}, so Unity is the closest match.	Craft A
 Craft Anything or the computer closed while it was working. Everything so far is kept; Continue picks up where it stopped.	Craft Anything o il computer si è chiuso mentre lavorava. Tutto quello fatto finora resta; Continua riprende da dove si era fermato.
 Craft Anything reads its code and files with every tool it has. For your private use.	Craft Anything legge il suo codice e i suoi file con tutti gli strumenti che ha. Per il tuo uso privato.
 Craft Anything reads the original's code, files and page source with every tool it has, and with Ghidra when it's installed.	Craft Anything legge il codice, i file e il sorgente della pagina dell'originale con tutti gli strumenti che ha, e con Ghidra se è installato.
-Craft Anything report.md	Report di Craft Anything.md
+Craft Anything report.md	Craft Anything report.md
 Craft Anything's records, checks and anything it built in app/ are deleted. Your own files in the folder stay as they are.	Le registrazioni di Craft Anything, i controlli e tutto ciò che ha costruito in app/ vengono cancellati. I tuoi file nella cartella restano com'erano.
 Crash dump	Dump di un crash
 Create the project	Crea il progetto
@@ -384,7 +384,7 @@ Drop to open it	Trascina per aprirlo
 Duplicate	Duplica
 Duplicate a project	Duplica un progetto
 Duplicate the project	Duplica il progetto
-Each answer says how sure we are: Seen it, Worked it out or Best guess.	Ogni risposta dice quanto ne siamo sicuri: Visto, Ricostruito o Ipotesi migliore.
+Each answer says how sure we are: Seen it, Worked it out or Best guess.	Ogni risposta indica il grado di certezza: Visto, Ricostruito o Ipotesi plausibile.
 Edit a project file	Modifica un file del progetto
 Edit them in place	Modificali sul posto
 Effort:	Sforzo:
@@ -606,7 +606,7 @@ Keep the build as it is and stop offering to carry on.	Lascia la costruzione com
 Keep this version in the sidebar to open any time.	Tieni questa versione nella barra laterale per aprirla quando vuoi.
 Keeps this version exactly as it is now. Later builds can't change or break it, and anything it saves stays with the copy.	Tiene questa versione esattamente com'è ora. Le costruzioni successive non possono cambiarla o romperla, e ciò che salva resta con la copia.
 Key saved	Chiave salvata
-Keyed archive	Archivio con chiave
+Keyed archive	Keyed archive
 Kind	Tipo
 Language	Lingua
 Last: {what}	Ultimo: {what}
@@ -654,7 +654,7 @@ Load a screenshot	Carica una schermata
 Load model options	Carica le opzioni del modello
 Loading…	Caricamento…
 Log	Registro
-Look again	Guarda di nuovo
+Look again	Cerca di nuovo
 Look at a game	Guarda un gioco
 Look at a website	Guarda un sito
 Look at the game	Guarda il gioco
@@ -732,7 +732,7 @@ No open questions	Nessuna domanda aperta
 No plugins yet.	Ancora nessun plugin.
 No result yet	Ancora nessun risultato
 No targets	Nessun obiettivo
-No tool named {tool}	Nessuno strumento di nome {tool}
+No tool named {tool}	Nessun tool chiamato {tool}
 None	Nessuno
 None yet. Screenshots help it look right.	Ancora nessuna. Le schermate aiutano a farlo somigliare.
 Not allowed	Non consentito
@@ -1175,7 +1175,7 @@ Unity's own installer. It only opens if Unity's signature checks out.	L'installa
 Unknown	Sconosciuto
 Unknown: we couldn't establish this yet.	Sconosciuto: non abbiamo ancora potuto stabilirlo.
 Unknowns	Sconosciuti
-Unload a Frida script	Scarica uno script Frida
+Unload a Frida script	Rimuovi uno script Frida dalla sessione
 Unreal IoStore	Unreal IoStore
 Unreal builds games with Apple's Xcode, free in the App Store.	Unreal costruisce i giochi con Xcode di Apple, gratis nell'App Store.
 Unreal is here, but it also needs Visual Studio's C++ tools.	Unreal c'è, ma gli servono anche gli strumenti C++ di Visual Studio.
@@ -1268,7 +1268,7 @@ Who signed this Windows program	Chi ha firmato questo programma Windows
 Who uses this Android class?	Chi usa questa classe Android?
 Who uses this Java class?	Chi usa questa classe Java?
 Why we ask	Perché lo chiediamo
-Window / focus info	Informazioni su finestra e fuoco
+Window / focus info	Informazioni su finestra e focus
 Windows resources	Risorse di Windows
 Wireshark tools check	Controllo degli strumenti Wireshark
 Without it, Deep mode uses Craft Anything's own decompiler, which is rougher.	Senza, la modalità Approfondita usa il decompilatore di Craft Anything, che è più grezzo.
@@ -1396,7 +1396,7 @@ your files there are the app, edited in place	i tuoi file lì sono l'app, modifi
 {} isn't available yet in this build.	{} non è ancora disponibile in questa build.
 {} item(s)	{} elementi
 {} key	chiave {}
-{} report.md	report di {}.md
+{} report.md	{} report.md
 {} {name}	{} {name}
 {} {said}	{} {said}
 {} {then}	{} {then}
@@ -1496,11 +1496,11 @@ Answered in {seconds} s	Ha risposto in {seconds} s
 Answered in {seconds} s: {reply}	Ha risposto in {seconds} s: {reply}
 Anthropic API	API Anthropic
 Any engine that speaks the OpenAI API, such as llama.cpp, or a hosted service with its key.	Qualsiasi motore che parli l'API di OpenAI, come llama.cpp, o un servizio in hosting con la sua chiave.
-Coding agent	Agente di codice
+Coding agent	Coding agent
 Custom LLM endpoint	Endpoint LLM personalizzato
 Custom endpoint	Endpoint personalizzato
-Custom model	Altro modello
-Custom model or alias…	Altro modello o alias…
+Custom model	Modello personalizzato
+Custom model or alias…	Modello personalizzato o alias…
 Gemini API	API Gemini
 Installed: {reply}	Installato: {reply}
 It lists no models yet.	Non elenca ancora nessun modello.

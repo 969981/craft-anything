@@ -1960,8 +1960,10 @@ Owner: open · Status: in progress
       (`[target.'cfg(windows)'.dependencies]`, or a target triple) still records the Rust game
       default: `cargo_dependencies` reads only `[dependencies]`. Read the target tables the host
       selects, leave another target's out, and cover the active and inactive cases (review of
-      #2602); commit `c92da2c4`
-      — claimed: AlexJoaquimPereira, branch bugfix/r2.7-rust-target-deps
+      #2602). The empty `target_env` is a known value, and a literal target table is matched
+      against Cargo's exact `TARGET` at build time (review of #2604); commits `c92da2c4`,
+      `10841a87`
+      — claimed: AlexJoaquimPereira, branch bugfix/r2.7-rust-target-review
 
 ### R2.8 Clean room means clean room
 Owner: maintainers · Status: in progress

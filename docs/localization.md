@@ -53,6 +53,12 @@ Product and technology names, tool ids and shortcuts keep their spelling. The ki
 request also knows *gioco* and *sito*, so a translated suggestion keeps its project kind. Clean room is
 *Camera bianca* and Deep mode is *modalità Approfondita*.
 
+Italian terminology corrections and the saved-builder notice translation are proposed in the
+shared `storytold/craft-i18n` repository following maintainer review. This checkout still reads
+its bundled catalogs: a catalog-only change there does not change this app until the upstream
+sync/integration step. The CLI/MCP notice keeps its English contract. Native-speaker review
+remains pending.
+
 ## Vietnamese
 
 **Tiếng Việt** (`vi`) addresses the person as *bạn*. `vi` and `vi-VN` select it, as does the system

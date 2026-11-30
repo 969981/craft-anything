@@ -2,7 +2,8 @@
 
 [README italiano](../../README.it.md) · [Documentazione originale](../localization.md)
 
-Queste guide traducono la documentazione del progetto alla revisione `eef22259`.
+Le guide indicano la revisione della propria fonte: `eef22259` per i riferimenti tecnici
+originali, `58918ca` per le regole di localizzazione aggiornate in questa PR.
 Comandi, flag, id dei tool, nomi dei file, campi di configurazione e termini tecnici restano
 in inglese. Le verifiche storiche indicate nelle guide sono quelle delle fonti: la traduzione
 non equivale a una nuova prova con account, dispositivi o provider reali.
@@ -21,6 +22,15 @@ Le traduzioni sono assistite da AI; la revisione linguistica da parte di un madr
 | [Catalogo dei tool](tools.md) | I 311 tool dell’engine, con id invariati ed etichette italiane. |
 | [Id dei tool](tool-ids.md) | Nomi stabili per MCP, CLI, agent e codice Rust. |
 | [Licenze](licences.md) | Policy sulle dipendenze e generazione delle licenze di terzi. |
+| [Formati dei file](file-formats.md) | Versioni, migrazioni, recupero e consegna delle risposte. |
+| [Estendere il progetto](extending.md) | Tool, coding agent, plugin MCP/WASM, toolchain e livelli. |
+| [Design system](design-system.md) | Scala, componenti, focus e regole delle schermate. |
+| [Localizzazione](localization.md) | Cataloghi, lingue, chiavi, copertura e font. |
+| [Release](releasing.md) | Pacchetti, verifiche prima della pubblicazione e follow-up dei ticket. |
+| [Stato dei tool](tool-status.md) | Traduzione degli audit storici, con limiti e risultati originali. |
+| [Contribuire](contributing.md) | Workflow di contribuzione e verifiche prima della review. |
+| [Sicurezza](security.md) | Segnalazioni private e versioni supportate secondo la policy originale. |
+| [Materiale per la review](review.md) | Guida in inglese per i maintainer, 148 proposte con riferimenti al codice e schermate. |
 
 ## Stato della localizzazione dell'interfaccia
 
@@ -40,15 +50,16 @@ non sono state riempite con traduzioni inglesi fittizie.
 Le risposte AI, i testi dell'utente, le prove, i risultati grezzi e i report conservano la propria
 lingua. CLI, MCP e dati salvati non diventano italiani cambiando la lingua dell'interfaccia.
 
-## Riferimenti tecnici ancora in inglese
+## Registri originali e riferimenti normativi
 
-Le pagine seguenti rimangono i riferimenti originali e non sono tradotte da questo pacchetto:
+I registri di progetto continuamente aggiornati restano in inglese e sono collegati direttamente:
 
-- [Stato delle verifiche dei tool](../tool-status.md).
-- [Formati dei dati](../file-formats.md), [estensioni](../extending.md),
-  [design system](../design-system.md) e [release](../releasing.md).
-- [Regole di localizzazione](../localization.md), [pitfalls](../pitfalls.md),
-  [stato del progetto](../STATUS.md), [roadmap](../ROADMAP.md) e [storico](../roadmap-history.md).
+- [Stato del progetto](../STATUS.md), [roadmap](../ROADMAP.md) e [storico](../roadmap-history.md).
+- [Pitfalls: errori storici e relative correzioni](../pitfalls.md).
+
+Anche [AGENTS.md](../../AGENTS.md), gli [standard condivisi](https://github.com/storytold/craft-contrib/tree/main/standards),
+i testi delle licenze e gli [schemi JSON](../schemas/) restano i riferimenti originali.
+Le guide italiane non modificano regole, licenze, schemi o stato delle verifiche.
 
 Le guide inglesi possono essere aggiornate dopo la revisione indicata: confrontale prima di
 usare opzioni introdotte più recentemente o di modificare l'integrazione.

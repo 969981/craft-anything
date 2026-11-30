@@ -50,8 +50,19 @@ Glyphs come from Noto Sans Georgian in craft-fonts, which the pinned craft-fonts
 Italian. `crates/ui-egui/src/i18n/it/` has the same keys as the other catalogs, written from the English
 source strings. It was drafted with an AI and not yet reviewed by a native speaker; corrections are welcome.
 Product and technology names, tool ids and shortcuts keep their spelling. The kind detection that reads a
-request also knows *gioco* and *sito*, so a translated suggestion keeps its project kind. Clean room is
-*Camera bianca* and Deep mode is *modalità Approfondita*.
+request also knows *gioco* and *sito*, so a translated suggestion keeps its project kind. The Italian
+wording pass keeps **Clean room**, **Deep**, **AI**, **build**, **builder**, **engine**, **tool**,
+**coding agent**, **provider**, **target**, **workbench**, **runtime**, **decompiler** and
+**disassembler** in English; ordinary actions and explanations use Italian. Filenames, commands,
+shortcuts and placeholders keep their source spelling.
+
+The saved-builder replacement notice is translated in the Italian UI; the CLI/MCP notice retains
+its English contract. New translations in `it/r2.9-awaiting-draft.tsv` are deliberately commented
+out: 144 known awaiting strings and four settings-row strings remain English in the app until
+coordinated catalog-key additions are possible. The existing matching-key test is unchanged.
+The terminology and pending translations are AI-assisted; native-speaker review remains pending.
+The [Italian documentation index](it/README.md) links the translated integration and tool guides,
+pins their English source revision and lists references that remain in English.
 
 ## Vietnamese
 
@@ -77,8 +88,9 @@ and *oyun* with its endings as whole words (so *oyuncak*, a toy, stays an app), 
 so a translated suggestion keeps its project kind.
 
 The saved-builder replacement notice on Make, at build starts and after Just ask uses a UI catalog entry.
-Its Turkish wording was reviewed and approved by native speaker @MacallanTheRoot; other catalogs
-retain the existing English notice pending their own reviews. Builder names are filled after lookup.
+Its Turkish wording was reviewed and approved by native speaker @MacallanTheRoot. Italian has an
+AI-assisted translation awaiting native-speaker review; the other catalogs retain the English notice
+pending their own reviews. Builder names are filled after lookup.
 The headless `builder_notice` (CLI, MCP and questions) keeps its English contract. Question
 answers also carry optional `builder_replacement` names (`saved` and `used`), which Just ask
 fills into the same UI template without interpreting the English notice or rewriting the names.

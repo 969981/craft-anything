@@ -2379,6 +2379,13 @@ Gaps found while using the app for real projects.
 - [x] An Italian README (`README.it.md`) translated from `README.md`, with English technical
       terminology and links from every README language switcher (#2173)
       — claimed: arloo, branch docs/italian-translation
+- [x] Revise Italian UI terminology and semantic labels; translate the saved-builder notice and
+      verify placeholder handling and rendered text (#2601)
+      — claimed: arloo, branch docs/r2.9-italian-ui
+- [x] Italian integration guides for Claude Code, Codex, Copilot, Grok Build and OpenCode,
+      plus licences, stable tool ids, the 311-tool catalog and an index with source revisions (#2601)
+- [ ] Activate the prepared Italian awaiting translations with coordinated main-catalog keys;
+      include the Raw agent stream and Accessibility floor settings rows and help in coverage.
 - [ ] Vietnamese letters with stacked marks (ạ ả ấ ế ơ ư ữ…) aren't in the bundled Figtree or egui's
       default fonts: without craft-fonts they show as boxes, and with it each such letter comes from
       Noto Sans CJK while the rest of the word is Figtree. Bundle a build of the text font that has the

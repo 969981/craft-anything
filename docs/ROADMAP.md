@@ -3264,6 +3264,10 @@ Owner: open · Status: in progress
       preserve complete member identities and report a partial listing when the byte budget is reached.
       Extract recovered members with partial coverage and no claimed total when a listing is incomplete.
       — claimed: Afloat16, branch bugfix/r3.12-asar-path-budget-20261110
+- [x] Parse ASAR archives whose header JSON contains unpaired surrogate escapes (\ud800),
+      mapping the lone surrogate to U+FFFD so the file is listed and extracted instead of failing
+      the whole archive; for example an entry named `a\ud800b.txt` now parses.
+      — claimed: Chr0mium24, branch bugfix/r3.12-unpaired-surrogate-escapes-in-the-header-json
 - [x] Keep embedded Godot pack tables and member reads before the executable's pack trailer.
       — claimed: Afloat16, branch bugfix/r3.12-godot-trailer-boundary-20261109
       Source `9744a0569a7c`; [format checks](https://github.com/Afloat16/claude-mem/actions/runs/42633003467/job/129213811429) and [compatibility gates](https://github.com/Afloat16/claude-mem/actions/runs/42642583301/job/129247271153) passed.

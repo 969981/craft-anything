@@ -96,12 +96,88 @@ pub fn parse(data: &[u8], max_entries: usize) -> Result<AsarArchive, AsarError> 
     if json.first() != Some(&b'{') {
         return Err(AsarError::NotAsar("header is not a JSON object"));
     }
-    let v: Value = serde_json::from_slice(json).map_err(|e| AsarError::BadJson(e.to_string()))?;
+    let v: Value = {
+        let repaired = repair_lone_surrogate_escapes(json);
+        serde_json::from_slice(&repaired).map_err(|e| AsarError::BadJson(e.to_string()))?
+    };
     let mut out = AsarArchive { json_bytes: json_len, data_offset: 8 + header_pickle as u64, ..Default::default() };
     let files = v.get("files").ok_or_else(|| AsarError::BadJson("no \"files\" object".into()))?;
     let mut remaining = MAX_PATH_BYTES;
     walk(files, "", 0, max_entries, &mut remaining, &mut out)?;
     Ok(out)
+}
+
+fn repair_lone_surrogate_escapes(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < input.len() {
+        if !in_str {
+            if input[i] == b'"' {
+                in_str = true;
+            }
+            out.push(input[i]);
+            i += 1;
+            continue;
+        }
+        if escaped {
+            out.push(input[i]);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if input[i] == b'\\' {
+            let hex_ok = i + 6 <= input.len() && input[i + 1] == b'u' && is_hex4(&input[i + 2..i + 6]);
+            if hex_ok {
+                let cp = u32::from_str_radix(std::str::from_utf8(&input[i + 2..i + 6]).unwrap_or(""), 16).unwrap_or(0);
+                let is_high = (0xD800..=0xDBFF).contains(&cp);
+                let is_low = (0xDC00..=0xDFFF).contains(&cp);
+                if is_high {
+                    let j = i + 6;
+                    let pair_low = u32::from_str_radix(std::str::from_utf8(&input[j + 2..j + 6]).unwrap_or(""), 16).unwrap_or(0);
+                    let paired = j + 6 <= input.len()
+                        && input[j] == b'\\'
+                        && input[j + 1] == b'u'
+                        && is_hex4(&input[j + 2..j + 6])
+                        && (0xDC00..=0xDFFF).contains(&pair_low);
+                    if paired {
+                        out.extend_from_slice(&input[i..i + 6]);
+                        i += 6;
+                        continue;
+                    }
+                    out.extend_from_slice(b"\\ufffd");
+                    i += 6;
+                    continue;
+                }
+                if is_low {
+                    out.extend_from_slice(b"\\ufffd");
+                    i += 6;
+                    continue;
+                }
+                out.extend_from_slice(&input[i..i + 6]);
+                i += 6;
+                continue;
+            }
+            out.push(input[i]);
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if input[i] == b'"' {
+            in_str = false;
+            out.push(input[i]);
+            i += 1;
+            continue;
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    out
+}
+
+fn is_hex4(b: &[u8]) -> bool {
+    b.len() >= 4 && b[0..4].iter().all(|c| c.is_ascii_hexdigit())
 }
 
 fn walk(files: &Value, prefix: &str, depth: usize, max: usize, remaining: &mut usize, out: &mut AsarArchive) -> Result<(), AsarError> {
@@ -310,6 +386,21 @@ mod tests {
         assert_eq!(file_bytes(&data, &archive, archive.get("numeric").unwrap()), Some(&b""[..]));
         assert!(archive.get("external").unwrap().unpacked);
         assert_eq!(file_bytes(&data, &archive, archive.get("external").unwrap()), None);
+    }
+
+    #[test]
+    fn lone_surrogate_escape_in_header_parses() {
+        let json = br#"{"files":{"a\ud800b.txt":{"size":5,"offset":"0"}}}"#;
+        let mut a = 4u32.to_le_bytes().to_vec();
+        a.extend_from_slice(&((json.len() + 8) as u32).to_le_bytes());
+        a.extend_from_slice(&((json.len() + 4) as u32).to_le_bytes());
+        a.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        a.extend_from_slice(json);
+        a.extend_from_slice(b"hello");
+        let archive = parse(&a, 10).unwrap();
+        assert_eq!(archive.entries.len(), 1);
+        assert_eq!(archive.entries[0].path, format!("a{}b.txt", '\u{fffd}'));
+        assert_eq!(file_bytes(&a, &archive, &archive.entries[0]), Some(&b"hello"[..]));
     }
 
     #[test]

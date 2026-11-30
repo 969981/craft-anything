@@ -140,15 +140,23 @@ impl Serialize for CellValue {
         match self {
             CellValue::Null => s.serialize_none(),
             CellValue::Int(v) => s.serialize_i64(*v),
-            // JSON has no infinity or NaN, so `serde_json` writes them as null, which reads as a
-            // SQL NULL; SQLite's own text form keeps the value visible instead.
-            CellValue::Real(v) if !v.is_finite() => s.serialize_str(if v.is_nan() {
-                "NaN"
-            } else if v.is_sign_negative() {
-                "-Inf"
-            } else {
-                "Inf"
-            }),
+            // JSON has no infinity, and `serde_json` would write one as null, which reads as a SQL
+            // NULL. A tagged value keeps it apart from both NULL and the text 'Inf', as BLOBs and
+            // truncated text are kept apart.
+            CellValue::Real(v) if !v.is_finite() => {
+                let mut m = s.serialize_map(Some(1))?;
+                m.serialize_entry(
+                    "real",
+                    if v.is_nan() {
+                        "NaN"
+                    } else if v.is_sign_negative() {
+                        "-Inf"
+                    } else {
+                        "Inf"
+                    },
+                )?;
+                m.end()
+            }
             CellValue::Real(v) => s.serialize_f64(*v),
             CellValue::Text { text, truncated } => {
                 if *truncated {
@@ -852,7 +860,8 @@ fn decode_serial(serial: u64, data: &[u8], off: usize, text_encoding: &str, text
         6 => (int_be(data, off, 8), 8),
         7 => {
             let bytes: Option<[u8; 8]> = data.get(off..off.saturating_add(8)).and_then(|s| s.try_into().ok());
-            (bytes.map(|b| CellValue::Real(f64::from_be_bytes(b))).unwrap_or(CellValue::Null), 8)
+            // SQLite reads a stored NaN back as NULL.
+            (bytes.map(f64::from_be_bytes).filter(|r| !r.is_nan()).map(CellValue::Real).unwrap_or(CellValue::Null), 8)
         }
         8 => (CellValue::Int(0), 0),
         9 => (CellValue::Int(1), 0),
@@ -2840,11 +2849,12 @@ mod tests {
         short_record_case("x TEXT DEFAULT -'nan'", vec![CellValue::Null], true);
     }
 
-    /// JSON has no infinity, so a non-finite REAL is written as SQLite's own text form instead of
-    /// `null`, which would read as a SQL NULL: values filled from a default and values stored in a
-    /// record of a REAL column then look the same.
+    /// JSON has no infinity, so a non-finite REAL is written as a tagged value instead of `null`,
+    /// which would read as a SQL NULL, or a string, which would read as the text 'Inf': values
+    /// filled from a default and values stored in a record of a REAL column look the same, and a
+    /// stored NaN reads as NULL, as SQLite reads it back.
     #[test]
-    fn added_columns_c9_non_finite_reals_serialize_as_text() {
+    fn added_columns_c9_non_finite_reals_serialize_tagged() {
         use craft_anything_testkit::sqlite::{Val, table_db};
         let bytes = table_db(
             "CREATE TABLE t(n INT, x NUMERIC DEFAULT 1e400, y REAL)",
@@ -2856,9 +2866,11 @@ mod tests {
         );
         let page = SqliteDb::parse(&bytes).expect("fixture").read_rows(2, 0, 10);
         assert_eq!(page.rows[0].values[1], page.rows[1].values[1], "a filled infinity equals the stored one");
-        assert_eq!(serde_json::to_value(&page.rows[0].values).unwrap(), serde_json::json!([1, "Inf", null]));
-        assert_eq!(serde_json::to_value(&page.rows[1].values).unwrap(), serde_json::json!([2, "Inf", "-Inf"]));
-        assert_eq!(serde_json::to_value(&page.rows[2].values).unwrap(), serde_json::json!([3, "NaN", null]));
+        let inf = serde_json::json!({ "real": "Inf" });
+        assert_eq!(serde_json::to_value(&page.rows[0].values).unwrap(), serde_json::json!([1, inf, null]));
+        assert_eq!(serde_json::to_value(&page.rows[1].values).unwrap(), serde_json::json!([2, inf, { "real": "-Inf" }]));
+        assert_eq!(page.rows[2].values[1], CellValue::Null, "a stored NaN reads as NULL");
+        assert_ne!(serde_json::to_value(text("Inf")).unwrap(), inf, "the text 'Inf' stays distinguishable");
     }
 
     /// Bare and double-quoted words, signed strings and digit separators take the column's

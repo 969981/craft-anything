@@ -3316,8 +3316,9 @@ Owner: open · Status: in progress
       after `ALTER TABLE t ADD COLUMN b NUMERIC DEFAULT 1e400`, the rows written before the ALTER
       now read `Inf` (`-1e400` reads `-Inf`, `DEFAULT '1e400'` and `DEFAULT -'1e400'` too, and a
       TEXT column's `DEFAULT -'1e400'` reads '-Inf'), with no "unsupported DEFAULT" note. A
-      non-finite REAL is written as `Inf`/`-Inf`/`NaN` text in JSON, which has no infinity and
-      would otherwise show it as null.
+      non-finite REAL is written in JSON as a tagged value (`{"real": "Inf"}`), since JSON has no
+      infinity and null or a plain string would read as NULL or as the text 'Inf'; a stored NaN
+      reads as NULL, as SQLite reads it.
       — claimed: Chr0mium24, branch bugfix/r3.12-do-not-turn-non-finite-numeric-default-litera
 - [x] Tokenize tight SQLite `CREATE TABLE` identifiers, declared type spans, adjacent column constraints, signed or leading-dot `DEFAULT` clauses (`DEFAULT-5`, `DEFAULT.5`), and semicolon-terminated table options (`STRICT;`, `WITHOUT ROWID;`) without whitespace (#2108). — claimed: Plastic-time, branch bugfix/r3.12-sqlite-tight-type-and-clause-tokens
 - [x] Read `DEFAULT+X'41'` as the blob, and bare `DEFAULT` words with non-ASCII characters or a later `$` as their text, as SQLite does for rows written before the column was added, and skip a byte order mark where a token starts; the `--` after `e` fixture is DDL SQLite creates (#2108 follow-up). — claimed: Plastic-time, branch bugfix/r3.12-sqlite-default-followups

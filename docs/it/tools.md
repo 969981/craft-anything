@@ -164,7 +164,7 @@ per selezionare modello e ragionamento.
 - `packets_capture_show`: Panoramica della cattura dei pacchetti
 - `packets_fields_show`: Campi del pacchetto
 - `engines_tshark_check`: Controllo dei tool Wireshark
-- `packets_inventory_show`: Cattura gli inventari
+- `packets_inventory_show`: Inventari della cattura
 - `radio_recording_decode`: Decodifica una registrazione radio
 - `radio_decoders_list`: Elenca i decoder radio
 

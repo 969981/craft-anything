@@ -4,6 +4,7 @@
 
 Traduzione assistita da AI della fonte alla revisione `eef22259`; revisione madrelingua pendente.
 Le verifiche e le regole descritte sono quelle della fonte, non nuove prove eseguite per questa traduzione.
+La nota sulla CI è corretta insieme alla fonte inglese in seguito alla review di questa PR.
 
 La release corrisponde al contenuto del branch `release`. Un push avvia
 `.github/workflows/release.yml`, che compila, firma e impacchetta tutte le piattaforme e allega
@@ -11,10 +12,11 @@ i file a una GitHub Release in bozza. Un maintainer la pubblica quando tutti i j
 La firma richiede i certificati dei maintainer, nei segreti dell'ambiente `release`, accessibili
 solo dal branch omonimo; le esecuzioni nei fork producono quindi pacchetti non firmati.
 
-`ci.yml` controlla ogni PR e push su `main` quando il repository è pubblico. Se è privato,
-i job vengono saltati per evitare il costo dei minuti Actions: prima di una release eseguili
-manualmente con `gh workflow run ci.yml --ref main`. Gli altri workflow (`freebsd.yml`,
-`windows-arm64.yml`, `packaging-lint.yml`) si avviano con `gh workflow run <file>`.
+`ci.yml` controlla ogni PR e push su `main` tramite il workflow gate condiviso, senza
+condizione sulla visibilità del repository: anche i repository privati possono consumare
+minuti Actions. Si può avviare manualmente con `gh workflow run ci.yml --ref main`.
+Gli altri workflow (`freebsd.yml`, `windows-arm64.yml`, `packaging-lint.yml`)
+si avviano con `gh workflow run <file>`.
 
 ## Preparare una release
 

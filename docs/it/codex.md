@@ -4,6 +4,7 @@
 
 Traduzione della guida alla revisione `eef22259`. Le verifiche storiche riportate appartengono
 alla fonte e non sono nuove verifiche eseguite durante la traduzione.
+Il comando di verifica manuale è corretto insieme alla fonte inglese in seguito alla review di questa PR.
 
 Craft Anything raggiunge Codex in due modi; entrambi devono rispettare l'approvazione dei tool
 prevista da Codex.
@@ -138,10 +139,10 @@ CLI ed esegui l'esempio manuale:
 
 ```sh
 cargo build -p craft-anything-cli
-PATH="$PWD/target/debug:$PATH" cargo run -p craft-anything-ai --example codex_resume_smoke -- <model>
+PATH="$PWD/target/debug:$PATH" cargo run -p craft-anything-ai --example codex_resume_smoke
 ```
 
-Il modello è facoltativo. L'esempio usa l'accesso e la disponibilità del modello di Codex e non
+Il modello è facoltativo: per sceglierlo, aggiungi `-- model-name` al comando. L'esempio usa l'accesso e la disponibilità del modello di Codex e non
 fa parte dei test automatici. Per questa verifica ignora la configurazione utente, chiama il tool
 reale `core_targets_list`, crea un file in un workspace temporaneo con sandbox workspace-write,
 e controlla che un turno successivo in memoria e una conversazione riaperta mantengano thread e

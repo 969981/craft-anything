@@ -3,7 +3,8 @@
 [README italiano](../../README.it.md) · [Documentazione originale](../localization.md)
 
 Le guide indicano la revisione della propria fonte: `eef22259` per i riferimenti tecnici
-originali, `58918ca` per le regole di localizzazione aggiornate in questa PR.
+originali, `58918ca` per la precedente proposta di localizzazione. Le correzioni emerse
+dalla review sono indicate nelle guide interessate e applicate anche alle fonti inglesi.
 Comandi, flag, id dei tool, nomi dei file, campi di configurazione e termini tecnici restano
 in inglese. Le verifiche storiche indicate nelle guide sono quelle delle fonti: la traduzione
 non equivale a una nuova prova con account, dispositivi o provider reali.
@@ -34,18 +35,21 @@ Le traduzioni sono assistite da AI; la revisione linguistica da parte di un madr
 
 ## Stato della localizzazione dell'interfaccia
 
-In **Settings → General → Language** scegli **Italiano**. Le normali azioni sono in italiano,
-con registro informale; i termini **Clean room**, **Deep**, **AI**, **build**, **builder**,
-**engine**, **tool**, **coding agent**, **provider**, **target**, **workbench** e **runtime**
-restano in inglese.
+In **Settings → General → Language** puoi scegliere **Italiano**. Questa PR riguarda
+le guide: non modifica il catalogo incorporato nell'app, che conserva le 1.539 chiavi della
+revisione di riferimento.
 
-Il catalogo principale contiene 1.539 chiavi e conserva placeholder ed escape dell'originale.
-Le 148 proposte in `crates/ui-egui/src/i18n/it/r2.9-awaiting-draft.tsv` sono tutte commentate:
-**non vengono mostrate dall'app**. Comprendono 144 stringhe già elencate in `i18n/awaiting.txt`
-e quattro titoli/descrizioni di Settings non rilevati dall'attuale scanner di copertura.
-Attivarle richiede un aggiornamento coordinato, perché il test esistente impone lo stesso
-insieme di chiavi nei 14 cataloghi principali. Il test non è stato indebolito e le altre lingue
-non sono state riempite con traduzioni inglesi fittizie.
+Le proposte per l'interfaccia sono in [craft-i18n #577](https://github.com/storytold/craft-i18n/pull/577):
+368 righe nel catalogo centrale, formate da 219 valori rivisti, 148 proposte aggiuntive e una
+correzione di significato per “Capture inventories”. Non diventano attive nell'app finché
+non viene integrato il catalogo upstream. Il precedente TSV commentato app-local è stato rimosso
+da questa PR. I selettori degli snapshot e il caso italiano del test lingua sono separati in
+[#2608](https://github.com/storytold/craft-anything/pull/2608).
+
+Il glossario proposto mantiene in inglese **Clean room**, **Deep**, **AI**, **build**, **builder**,
+**engine**, **tool**, **coding agent**, **provider**, **target**, **workbench** e **runtime**.
+Le azioni ordinarie usano il registro informale. La revisione madrelingua resta pendente.
+Il [materiale per la review](review.md) distingue proposte, verifiche storiche e integrazione.
 
 Le risposte AI, i testi dell'utente, le prove, i risultati grezzi e i report conservano la propria
 lingua. CLI, MCP e dati salvati non diventano italiani cambiando la lingua dell'interfaccia.

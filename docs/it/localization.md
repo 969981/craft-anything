@@ -4,6 +4,10 @@
 
 Traduzione assistita da AI della fonte alla revisione `58918ca`; revisione madrelingua pendente.
 Le verifiche e le regole descritte sono quelle della fonte, non nuove prove eseguite per questa traduzione.
+Questa pagina descrive le regole della revisione indicata. Dopo la review, le proposte italiane
+sono state spostate in [craft-i18n #577](https://github.com/storytold/craft-i18n/pull/577):
+il vecchio TSV app-local commentato non fa più parte di questa PR. Per lo stato della proposta
+consulta l’[indice](README.md) e il [materiale per la review](review.md).
 
 L'app desktop offre **Čeština** (`cs`), **Deutsch** (`de`), **Eesti** (`et`), **Español** (`es`),
 **Italiano** (`it`), **ქართული** (`ka`), **한국어** (`ko`), **Русский** (`ru`), **Tiếng Việt** (`vi`),
@@ -56,18 +60,9 @@ già presente nella revisione fissata; un test lo controlla.
 italiana. `crates/ui-egui/src/i18n/it/` conserva le chiavi degli altri cataloghi ed è scritto
 dalle fonti inglesi. La bozza è assistita da AI e attende revisione madrelingua.
 Prodotti, tecnologie, id e shortcut mantengono il nome; il rilevamento conosce *gioco* e *sito*.
-Il passaggio terminologico mantiene in inglese **Clean room**, **Deep**, **AI**, **build**,
-**builder**, **engine**, **tool**, **coding agent**, **provider**, **target**, **workbench**,
-**runtime**, **decompiler**, **disassembler**. Azioni e spiegazioni ordinarie sono italiane;
-nomi dei file, comandi, shortcut e placeholder conservano la grafia della fonte.
-
-L'avviso sul builder salvato sostituito è italiano nella UI; CLI/MCP mantengono il contratto
-inglese. Le traduzioni in `it/r2.9-awaiting-draft.tsv` sono intenzionalmente commentate:
-144 stringhe note in attesa e quattro stringhe delle righe Impostazioni restano inglesi
-finché non sarà possibile coordinare l'aggiunta delle chiavi. Il test sulle chiavi uguali
-resta invariato. Terminologia e proposte sono assistite da AI; revisione madrelingua pendente.
-L'[indice italiano](README.md) collega le guide, indica la revisione della fonte inglese
-e distingue i riferimenti ancora in inglese.
+Nella revisione di riferimento Clean room è reso come *Camera bianca* e Deep come
+*modalità Approfondita*. Le scelte proposte successivamente appartengono alla review del
+[catalogo centrale](https://github.com/storytold/craft-i18n/pull/577), non a questa guida.
 
 ## Vietnamita
 
@@ -91,8 +86,8 @@ Entrambi conservano le chiavi degli altri cataloghi. Il rilevamento conosce *jog
 
 L'avviso sul builder sostitutivo in Make, all'avvio e dopo Just ask usa una voce UI.
 Il testo turco è stato rivisto e approvato dal madrelingua @MacallanTheRoot.
-L'italiano è assistito da AI e attende revisione; gli altri cataloghi conservano l'inglese
-in attesa delle proprie review. I nomi dei builder sono inseriti dopo la traduzione.
+Gli altri cataloghi, compreso l'italiano della revisione di riferimento, conservano
+l'inglese in attesa delle proprie review. I nomi dei builder sono inseriti dopo la traduzione.
 Il `builder_notice` headless per CLI, MCP e domande conserva il contratto inglese.
 Le risposte alle domande possono avere nomi `builder_replacement` opzionali (`saved`, `used`):
 Just ask li inserisce nello stesso template UI senza interpretare l'avviso inglese né riscrivere

@@ -66,6 +66,7 @@ pub(crate) fn save_agent_selection(
     next.ai = config.to_table()?;
     next.save_to(path)?;
     session.settings = next;
+    session.refresh_settings_stamp();
     Ok(true)
 }
 

@@ -106,7 +106,8 @@ impl Fal {
                     ErrorCode::GarbledOutput,
                     format!("fal.ai accepted the generation but its answer couldn't be read: {e}. The generation may already be running and billed."),
                 )
-                .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.");
+                .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.")
+                .with_details(json!({super::BILLED: "maybe"}));
                 err.retryable = false;
                 err
             });
@@ -134,7 +135,8 @@ impl Fal {
     /// retry that could charge twice.
     fn billed_status_error(code: ErrorCode, message: String) -> ToolError {
         let mut err = ToolError::new(code, format!("{message} The generation may already be running and billed."))
-            .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.");
+            .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.")
+            .with_details(json!({super::BILLED: "maybe"}));
         err.retryable = false;
         err
     }
@@ -160,7 +162,8 @@ impl Fal {
             _ => (ErrorCode::ProgramFailed, "The call to fal.ai failed before it answered"),
         };
         let mut err = ToolError::new(code, format!("{what}: {e}. The generation may already be running and billed."))
-            .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.");
+            .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.")
+            .with_details(json!({super::BILLED: "maybe"}));
         err.retryable = false;
         err
     }
@@ -173,7 +176,8 @@ impl Fal {
             code,
             format!("fal.ai accepted the generation but its answer couldn't be read: {e}. The generation may already be running and billed."),
         )
-        .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.");
+        .with_remediation("Check the generation in the fal.ai dashboard before trying again: sending it again may charge you twice.")
+        .with_details(json!({super::BILLED: "maybe"}));
         err.retryable = false;
         err
     }
@@ -226,9 +230,11 @@ fn paid_file_error(code: ErrorCode, url: Option<&str>, message: String) -> ToolE
     if let Some(url) = url {
         err = err
             .with_remediation(format!("The generated file is at {url}: open that address to download it, or check your connection."))
-            .with_details(json!({"url": url}));
+            .with_details(json!({"url": url, super::BILLED: "yes"}));
     } else {
-        err = err.with_remediation("Check the generation in the fal.ai dashboard before making it again: sending it again may charge you twice.");
+        err = err
+            .with_remediation("Check the generation in the fal.ai dashboard before making it again: sending it again may charge you twice.")
+            .with_details(json!({super::BILLED: "yes"}));
     }
     err
 }
@@ -401,6 +407,7 @@ mod tests {
             assert_eq!((err.code, err.retryable), (code, false), "{err:?}");
             assert!(!err.message.starts_with("Couldn't reach"), "{err:?}");
             assert!(err.message.contains("may already be running") && err.message.contains("billed"), "{err:?}");
+            assert_eq!(err.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("maybe")), "{err:?}");
             assert!(err.remediation.as_deref().is_some_and(|r| r.contains("dashboard") && r.contains("twice")), "{err:?}");
         }
     }
@@ -411,6 +418,7 @@ mod tests {
         let slow = Fal::answer_error(ureq::Error::Timeout(ureq::Timeout::RecvBody));
         assert_eq!((slow.code, slow.retryable), (ErrorCode::TimedOut, false), "{slow:?}");
         assert!(slow.message.contains("may already be running") && slow.message.contains("billed"), "{slow:?}");
+        assert_eq!(slow.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("maybe")), "{slow:?}");
         let interrupted = Fal::answer_error(ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::Interrupted)));
         assert_eq!((interrupted.code, interrupted.retryable), (ErrorCode::ProgramFailed, false), "{interrupted:?}");
         assert!(interrupted.remediation.as_deref().is_some_and(|r| r.contains("dashboard")), "{interrupted:?}");
@@ -447,6 +455,7 @@ mod tests {
         let err = Fal { base: serve_closed() }.post("k", "model", &json!({})).unwrap_err();
         assert_eq!((err.code, err.retryable), (ErrorCode::ProgramFailed, false), "{err:?}");
         assert!(err.message.contains("may already be running") && err.message.contains("billed"), "{err:?}");
+        assert_eq!(err.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("maybe")), "{err:?}");
         assert!(err.remediation.as_deref().is_some_and(|r| r.contains("dashboard")), "{err:?}");
     }
 
@@ -482,6 +491,7 @@ mod tests {
         let err = Fal { base: serve_truncated("{}") }.post("k", "model", &json!({})).unwrap_err();
         assert_eq!((err.code, err.retryable), (ErrorCode::ProgramFailed, false), "{err:?}");
         assert!(err.message.contains("may already be running") && err.message.contains("billed"), "{err:?}");
+        assert_eq!(err.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("maybe")), "{err:?}");
         assert!(err.remediation.as_deref().is_some_and(|r| r.contains("dashboard")), "{err:?}");
     }
 
@@ -492,6 +502,7 @@ mod tests {
         let err = Fal { base }.post("k", "model", &json!({})).unwrap_err();
         assert_eq!((err.code, err.retryable), (ErrorCode::GarbledOutput, false), "{err:?}");
         assert!(err.message.contains("may already be running") && err.message.contains("billed"), "{err:?}");
+        assert_eq!(err.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("maybe")), "{err:?}");
         assert!(err.remediation.as_deref().is_some_and(|r| r.contains("dashboard")), "{err:?}");
     }
 
@@ -504,6 +515,7 @@ mod tests {
             let err = Fal { base }.post("k", "model", &json!({})).unwrap_err();
             assert_eq!((err.code, err.retryable), (code, false), "{err:?}");
             assert!(err.message.contains("may already be running") && err.message.contains("billed"), "{err:?}");
+            assert_eq!(err.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("maybe")), "{err:?}");
             assert!(err.remediation.as_deref().is_some_and(|r| r.contains("dashboard")), "{err:?}");
         }
     }
@@ -536,6 +548,7 @@ mod tests {
         let err = download(&url).unwrap_err();
         assert_eq!((err.code, err.retryable), (ErrorCode::EngineMissing, false), "{err:?}");
         assert!(err.message.contains("generation was made and paid for"), "{err:?}");
+        assert_eq!(err.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("yes")), "{err:?}");
         assert!(err.remediation.as_deref().is_some_and(|r| r.contains(&url)), "{err:?}");
         assert_eq!(err.details.as_ref().and_then(|d| d["url"].as_str()), Some(url.as_str()));
 
@@ -543,6 +556,7 @@ mod tests {
         let bad = download("data:image/png,not-base64").unwrap_err();
         assert_eq!((bad.code, bad.retryable), (ErrorCode::GarbledOutput, false), "{bad:?}");
         assert!(bad.message.contains("generation was made and paid for"), "{bad:?}");
+        assert_eq!(bad.details.as_ref().map(|d| &d[super::super::BILLED]), Some(&json!("yes")), "{bad:?}");
         assert!(bad.remediation.as_deref().is_some_and(|r| r.contains("dashboard")), "{bad:?}");
     }
 

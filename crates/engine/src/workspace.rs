@@ -1244,6 +1244,9 @@ impl Workspace {
 
     /// Change the fields the person owns under the same project reservation as run saves.
     pub fn set_person(&mut self, f: impl FnOnce(&mut Manifest)) -> Result<(), ToolError> {
+        if self.is_read_only() {
+            return Err(lifecycle::newer_project(self.manifest.version));
+        }
         let guard = self.reserve_exclusive()?;
         self.manifest = Self::read_manifest_at(&self.root)?;
         f(&mut self.manifest);

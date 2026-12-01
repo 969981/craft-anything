@@ -5211,11 +5211,15 @@ fn the_website_dialog_is_ready_to_type_into() {
 
 #[test]
 fn a_project_is_renamed_duplicated_and_deleted_from_its_page() {
-    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_engine::workspace::{MANIFEST, TargetRef, Workspace};
     use craft_anything_ui_egui::state::Modal;
     let d = tempfile::tempdir().unwrap();
     let ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
     let root = ws.root.clone();
+    let generation = ws.manifest.generation.clone().unwrap();
+    std::fs::create_dir_all(ws.app_dir()).unwrap();
+    std::fs::write(ws.app_dir().join("index.html"), "snake game").unwrap();
+    std::fs::write(root.join("personal.txt"), "my own notes").unwrap();
     let dir = d.path().to_path_buf();
     let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
@@ -5236,14 +5240,37 @@ fn a_project_is_renamed_duplicated_and_deleted_from_its_page() {
 
     h.get_by_label("Duplicate").click();
     assert!(wait(&mut h, |a| a.projects.iter().any(|w| w.manifest.name == "Snake II copy")), "the copy is listed");
+    let copy = h.state().projects.iter().find(|w| w.manifest.name == "Snake II copy").unwrap().root.clone();
 
     h.get_by_label("Delete the project").click();
     h.run_steps(2);
     h.get_by_label("Delete Snake II?");
+    h.get_by_label("Craft Anything's records, checks and anything it built in app/ are deleted. Your own files in the folder stay as they are.");
     h.get_by_label("Delete it").click();
     assert!(wait(&mut h, |a| a.workspace.is_none() && a.state.screen == Screen::Home));
-    assert!(!root.exists());
-    assert!(wait(&mut h, |a| a.projects.len() == 1), "only the copy is left");
+    assert!(!root.join(MANIFEST).exists(), "the deleted project has no manifest");
+    assert!(Workspace::open(&root).is_err(), "the deleted project cannot be opened again");
+    assert!(!root.join("app").exists(), "the original's generated app is deleted");
+    assert_eq!(std::fs::read_to_string(root.join("personal.txt")).unwrap(), "my own notes", "the person's own file is kept");
+    // The terminal reservation survives deletion so an old writer cannot claim this path.
+    let entries = |path: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(entries(&root), ["inbox", "personal.txt"], "only the person's own file and coordination shell remain");
+    let inbox = root.join("inbox");
+    assert_eq!(entries(&inbox), ["project-lifecycle.json", "project.lock"]);
+    for name in ["project-lifecycle.json", "project.lock"] {
+        assert!(std::fs::symlink_metadata(inbox.join(name)).unwrap().file_type().is_file(), "the coordination files remain regular files");
+    }
+    let reservation: serde_json::Value = serde_json::from_slice(&std::fs::read(inbox.join("project-lifecycle.json")).unwrap()).unwrap();
+    assert_eq!(reservation["state"], "terminal");
+    assert_eq!(reservation["generation"], generation, "the original generation stays terminal");
+    assert!(wait(&mut h, |a| a.projects.len() == 1 && a.projects[0].root == copy), "only the copy is left in the UI");
+    let copy = Workspace::open(&copy).unwrap();
+    assert_eq!(copy.manifest.name, "Snake II copy");
+    assert_eq!(std::fs::read_to_string(copy.app_dir().join("index.html")).unwrap(), "snake game", "the copy's generated app is kept");
 }
 
 #[test]

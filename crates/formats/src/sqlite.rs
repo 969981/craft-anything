@@ -1632,14 +1632,19 @@ fn negated_blob_default(bytes: &[u8], affinity: Affinity) -> Option<CellValue> {
     }
     // A number with a fraction or exponent, an integer past 64 bits, or the negation of
     // `-9223372036854775808` (2^63, which SQLite keeps as a REAL).
-    let negated = -number.parse::<f64>().ok()?;
-    // SQLite keeps a whole REAL as an integer only strictly inside the 64-bit range.
-    if negated.fract() == 0.0 && negated > i64::MIN as f64 && negated < i64::MAX as f64 {
-        return Some(integer_default(negated as i64, affinity));
+    let value = number.parse::<f64>().ok()?;
+    // Before negating, SQLite's numeric scan takes a whole REAL as an INTEGER only inside
+    // [-2^51, 2^51) (`sqlite3RealSameAsInt`): `X'342E30'` (4.0) is -4, `2251799813685248.0` stays a REAL.
+    const EXACT: f64 = 2_251_799_813_685_248.0;
+    if value.fract() == 0.0 && (-EXACT..EXACT).contains(&value) {
+        return Some(integer_default(-(value as i64), affinity));
     }
+    let negated = -value;
     match affinity {
         // A TEXT column keeps SQLite's spelling of an infinity, as other number literals here do.
         Affinity::Text => Some(text_value(real_text(negated).as_bytes())),
+        // NUMERIC affinity still makes a whole REAL an INTEGER when it fits strictly inside 64 bits.
+        Affinity::Numeric if negated.fract() == 0.0 && negated > i64::MIN as f64 && negated < i64::MAX as f64 => Some(CellValue::Int(negated as i64)),
         _ => finite(CellValue::Real(negated)),
     }
 }

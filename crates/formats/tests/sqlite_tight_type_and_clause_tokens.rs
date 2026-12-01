@@ -297,3 +297,59 @@ fn signed_hex_blob_defaults_read_like_sqlite() {
     );
     assert_eq!(page.notes, vec!["Column 15 has an unsupported DEFAULT expression; missing values were filled as NULL."]);
 }
+
+/// SQLite decides whether the number in a `-X'…'` blob is an INTEGER before negating it, and a
+/// whole REAL counts only inside [-2^51, 2^51): `2251799813685248.0` (2^51) stays a REAL, so a BLOB
+/// column keeps -2^51 as a REAL and a TEXT column spells it as one, while NUMERIC affinity turns it
+/// back into an INTEGER. Just below the bound, `-2^51` itself and the exact integer spelling are
+/// INTEGERs. Checked against SQLite 3.45.3 and 3.50.4.
+#[test]
+fn negated_blob_defaults_keep_whole_reals_past_2_pow_51() {
+    let sql = concat!(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, ",
+        "c1 BLOB DEFAULT (-X'323235313739393831333638353234382E30'), ",
+        "c2 NUMERIC DEFAULT (-X'323235313739393831333638353234382E30'), ",
+        "c3 TEXT DEFAULT (-X'323235313739393831333638353234382E30'), ",
+        "c4 BLOB DEFAULT (-X'323235313739393831333638353234372E30'), ",
+        "c5 NUMERIC DEFAULT (-X'323235313739393831333638353234372E30'), ",
+        "c6 TEXT DEFAULT (-X'323235313739393831333638353234372E30'), ",
+        "c7 BLOB DEFAULT (-X'2D323235313739393831333638353234382E30'), ",
+        "c8 NUMERIC DEFAULT (-X'2D323235313739393831333638353234382E30'), ",
+        "c9 TEXT DEFAULT (-X'2D323235313739393831333638353234382E30'), ",
+        "c10 BLOB DEFAULT (-X'2D323235313739393831333638353234392E30'), ",
+        "c11 NUMERIC DEFAULT (-X'2D323235313739393831333638353234392E30'), ",
+        "c12 TEXT DEFAULT (-X'2D323235313739393831333638353234392E30'), ",
+        "c13 BLOB DEFAULT (-X'32323531373939383133363835323438'), ",
+        "c14 NUMERIC DEFAULT (-X'32323531373939383133363835323438'), ",
+        "c15 TEXT DEFAULT (-X'32323531373939383133363835323438'), ",
+        "c16 BLOB DEFAULT -X'323235313739393831333638353234382E30', ",
+        "c17 NUMERIC DEFAULT -X'323235313739393831333638353234382E30', ",
+        "c18 TEXT DEFAULT -X'323235313739393831333638353234382E30')"
+    );
+    let bytes = table_db(sql, &[(1, vec![Val::Null])]);
+    let page = SqliteDb::parse(&bytes).expect("valid sqlite fixture").read_rows(2, 0, 10);
+    assert_eq!(
+        page.rows[0].values[1..],
+        [
+            CellValue::Real(-2251799813685248.0),
+            CellValue::Int(-2251799813685248),
+            text("-2.25179981368525e+15"),
+            CellValue::Int(-2251799813685247),
+            CellValue::Int(-2251799813685247),
+            text("-2251799813685247"),
+            CellValue::Int(2251799813685248),
+            CellValue::Int(2251799813685248),
+            text("2251799813685248"),
+            CellValue::Real(2251799813685249.0),
+            CellValue::Int(2251799813685249),
+            text("2.25179981368525e+15"),
+            CellValue::Int(-2251799813685248),
+            CellValue::Int(-2251799813685248),
+            text("-2251799813685248"),
+            CellValue::Real(-2251799813685248.0),
+            CellValue::Int(-2251799813685248),
+            text("-2.25179981368525e+15"),
+        ]
+    );
+    assert!(page.notes.is_empty(), "{:?}", page.notes);
+}

@@ -185,7 +185,7 @@ impl Redactor {
         Redactor { needles, log: Vec::new() }
     }
 
-    fn contains(&self, s: &str) -> bool {
+    pub(crate) fn contains(&self, s: &str) -> bool {
         self.needles.iter().any(|n| contains_ascii_ci(s, n))
     }
 
@@ -198,6 +198,11 @@ impl Redactor {
         self.log.push(json!({"pointer": pointer, "reason": "secret-value"}));
         out
     }
+}
+
+/// Whether text contains a declared hidden value or one of its encoded forms.
+pub fn contains_hidden_value(text: &str, values: &[String]) -> bool {
+    Redactor::new(values).contains(text)
 }
 
 /// Split a URL, dropping user-info. Returns (scheme, host, path, query pairs, had_userinfo).
@@ -417,7 +422,7 @@ fn body_outline(
         let mut sr = OutlineRedactions { needles: &red.needles, log: Vec::new() };
         let outline = json_outline(&v, 0, &mut sr, pointer);
         red.log.extend(sr.log);
-        return json!({"kind": "json", "bytes": bytes, "outline": outline});
+        return json!({"kind": "json", "bytes": bytes, "outline": outline, "mime": red.text(&format!("{pointer}/mime"), &mime_l)});
     }
     let filter_form_fields = |names: Vec<String>, red: &mut Redactor| -> Vec<String> {
         let mut kept = Vec::with_capacity(names.len());
@@ -431,12 +436,16 @@ fn body_outline(
         kept
     };
     if mime_l.contains("x-www-form-urlencoded") {
-        let names: Vec<String> = if params.is_empty() {
+        let from_text = params.is_empty();
+        let names: Vec<String> = if from_text {
             decoded.as_deref().unwrap_or("").split('&').filter_map(|p| p.split('=').next()).filter(|k| !k.is_empty()).map(String::from).take(200).collect()
         } else {
             params.iter().map(|(k, _)| k.clone()).take(200).collect()
         };
-        return json!({"kind": "form", "bytes": bytes, "fields": filter_form_fields(names, red)});
+        // Names read from the encoded text are decoded once, after the hidden-value check on how they were written; HAR `params` already are.
+        let kept = filter_form_fields(names, red);
+        let fields: Vec<String> = if from_text { kept.iter().map(|n| decode_query_name(n)).collect() } else { kept };
+        return json!({"kind": "form", "bytes": bytes, "fields": fields});
     }
     if mime_l.contains("multipart") {
         let names: Vec<String> = params.iter().map(|(k, _)| k.clone()).take(200).collect();

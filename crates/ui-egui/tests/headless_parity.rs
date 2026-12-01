@@ -198,6 +198,7 @@ const PLUMBING: &[(&str, &str)] = &[
     ("paste_done", "continues a requested send after its pending paste finishes"),
     ("pasted", "applies the paste_pictures worker's result to the original screen"),
     ("deliver", "continues send_message after its attachments are copied"),
+    ("deliver_observing", "implements deliver with an observation hook before the existing resume path"),
     ("keep_failed_message", "retains a failed send for its original project's prompt box"),
     ("restore_failed_message", "restores a failed send only into its original empty prompt box"),
     ("restore_saved_project_draft", "restores a preference draft only after its project generation matches"),

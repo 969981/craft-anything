@@ -55,6 +55,7 @@ impl CraftApp {
                 if let Some(r) = &root {
                     self.usage.remove(r);
                     self.state.unsent.remove(r);
+                    self.restored_project_drafts.remove(r);
                 }
                 let kept = v.get("your_files_kept").and_then(Value::as_bool).unwrap_or(false);
                 self.toast(tr(if kept { "Deleted. Your own files are still in the folder." } else { "Deleted." }), false);
@@ -159,12 +160,7 @@ pub fn delete_modal(app: &mut CraftApp, ui: &mut Ui, root: &Path, close: &mut bo
     });
     ui.add_space(theme::space::SM);
     // What goes and what stays, in so many words: it can't be undone.
-    let m = &ws.manifest;
-    let what = if m.app_in_root || !m.start_files.is_empty() {
-        tr("Craft Anything's records, checks and anything it built in app/ are deleted. Your own files in the folder stay as they are.")
-    } else {
-        tr("Its folder is deleted with everything in it: what was built, the checks and the conversation.")
-    };
+    let what = tr("Craft Anything's records, checks and anything it built in app/ are deleted. Your own files in the folder stay as they are.");
     ui.add(egui::Label::new(RichText::new(what).color(t.text_dim)).wrap());
     ui.add(egui::Label::new(RichText::new(crate::short_path(&ws.root)).font(theme::mono(theme::CODE)).color(t.text_faint)).truncate());
     ui.add_space(theme::space::XS);

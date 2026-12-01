@@ -74,6 +74,8 @@ fn unreadable(reason: impl std::fmt::Display) -> ToolError {
 }
 
 fn load(ws: &Workspace) -> Result<Option<QueuedRequest>, ToolError> {
+    let identity = ws.identity()?;
+    identity.check_read(&ws.root)?;
     let path = ws.root.join(FILE);
     let bytes = match read_file_capped(&path, MAX_BYTES) {
         Ok(bytes) => bytes,
@@ -84,6 +86,7 @@ fn load(ws: &Workspace) -> Result<Option<QueuedRequest>, ToolError> {
         }
         Err(e) => return Err(unreadable(e.message)),
     };
+    identity.check_read(&ws.root)?;
     let mut doc: Value = serde_json::from_slice(&bytes).map_err(unreadable)?;
     let found = doc.get("version").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| unreadable("invalid version"))?;
     if found > VERSION {
@@ -121,6 +124,7 @@ pub(super) fn restore(ws: &Workspace, opts: &mut RunOptions) -> Result<Option<Qu
 }
 
 pub(super) fn save(ws: &Workspace, opts: &RunOptions) -> Result<(), ToolError> {
+    let _project = ws.reserve()?;
     let Some(saved) = QueuedRequest::from_options(opts) else { return Ok(()) };
     // A newer or broken record may have appeared since the caller read it.
     let _ = load(ws)?;
@@ -139,6 +143,7 @@ pub(super) fn save(ws: &Workspace, opts: &RunOptions) -> Result<(), ToolError> {
 pub(super) fn finished(ws: &Workspace, saved: Option<&QueuedRequest>) {
     let Some(saved) = saved else { return };
     let remove = || -> Result<(), ToolError> {
+        let _project = ws.reserve()?;
         if load(ws)?.as_ref() == Some(saved) {
             let path = ws.root.join(FILE);
             match std::fs::remove_file(&path) {

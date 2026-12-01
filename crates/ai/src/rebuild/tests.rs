@@ -1,6 +1,9 @@
 use super::check::build_check;
 use super::*;
 
+#[path = "lifecycle_followup_tests.rs"]
+mod lifecycle_followup;
+
 #[path = "website_language_tests.rs"]
 mod website_language;
 
@@ -546,7 +549,7 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
     let mut ws = Workspace::create(d.path(), "x", "Copy this game", TargetRef::None).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let notes: Arc<Mutex<Vec<Note>>> = Arc::default();
-    let w = Worker {
+    let mut w = Worker {
         wake: Default::default(),
         engine: Arc::new(Engine::new(craft_anything_engine::testing::session())),
         tx,
@@ -565,6 +568,10 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     assert!(w.added(&mut ws, true, true).unwrap().is_none(), "nothing added, nothing to say");
     use craft_anything_engine::questions::{self, AskedQuestion};
@@ -582,23 +589,59 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
     notes.lock().unwrap().push(note(9, "Older"));
     std::thread::sleep(Duration::from_millis(5));
     craft_anything_engine::tools::deep::stop_for(&ws.root).unwrap();
-    w.added(&mut ws, true, true).unwrap().unwrap();
+    let older = w.added(&mut ws, true, true).unwrap().unwrap();
+    deliver_added(&mut w, &mut ws, &older);
     assert!(craft_anything_engine::tools::deep::stopped(&ws.root), "a note from before the stop doesn't undo it");
     let _ = rx.try_iter().count();
     std::thread::sleep(Duration::from_millis(5));
     let mut first = note(1, "Make it faster");
     first.questions = vec![asked];
     notes.lock().unwrap().extend([first, note(2, "A blue sky")]);
-    let (p, more) = w.added(&mut ws, true, true).unwrap().unwrap();
+    let added = w.added(&mut ws, true, true).unwrap().unwrap();
+    let (p, more) = (&added.prompt, &added.questions);
     assert!(!craft_anything_engine::tools::deep::stopped(&ws.root), "a note is a new request, so Ghidra may run again");
     assert!(p.contains("where is the score kept") && p.contains("- Make it faster (pictures: a.png)\n- A blue sky"), "{p}");
     assert_eq!(more.len(), 1, "the question is marked told after the turn");
+    deliver_added(&mut w, &mut ws, &added);
     assert!(notes.lock().unwrap().is_empty(), "each note goes in once");
     // The notes join the feed as they're read, before the step that reads them.
     let events: Vec<RunEvent> = rx.try_iter().collect();
     let shown: Vec<_> = events.iter().filter_map(|e| if let RunEvent::Note { shown, .. } = e { Some(shown.as_str()) } else { None }).collect();
     assert_eq!(shown, ["Make it faster", "A blue sky"]);
-    assert!(matches!(events.last(), Some(RunEvent::Step { text, .. }) if text == "Reading what you added…"));
+    assert!(
+        matches!(events.iter().rev().find(|event| matches!(event, RunEvent::Step { .. })), Some(RunEvent::Step { text, .. }) if text == "Reading what you added…")
+    );
+}
+
+/// Accept one prepared note prompt at the real conversation boundary, then finish its turn.
+fn deliver_added(worker: &mut Worker, ws: &mut Workspace, added: &AddedNotes) {
+    #[derive(Default)]
+    struct Accepted(Vec<String>);
+
+    impl Conversation for Accepted {
+        fn send(&mut self, text: &str) {
+            self.0.push(text.into());
+        }
+        fn poll(&mut self) -> Vec<AgentEvent> {
+            vec![AgentEvent::TurnDone {
+                backend: "fixture".into(),
+                input_tokens: 0,
+                output_tokens: 0,
+                tokens_unknown: false,
+                cost_usd: None,
+                cost_is_estimate: false,
+            }]
+        }
+        fn answer_consent(&mut self, _: &str, _: bool) {}
+        fn stop(&mut self) {}
+        fn is_busy(&self) -> bool {
+            false
+        }
+    }
+
+    let mut agent = Accepted::default();
+    worker.converse(ws, &mut agent, &added.prompt).unwrap();
+    assert_eq!(agent.0.as_slice(), std::slice::from_ref(&added.prompt));
 }
 
 /// #857: a note handed over by a coding agent's tool hook never sees the after-turn message, so
@@ -649,6 +692,7 @@ fn a_note_written_for_the_hook_carries_its_answers() {
         running: Arc::new(AtomicBool::new(true)),
         preview: Arc::default(),
         notes: Arc::default(),
+        returned_notes: Arc::default(),
         clean_room: false,
         feed,
         root: ws.root.clone(),
@@ -665,10 +709,13 @@ fn a_note_written_for_the_hook_carries_its_answers() {
     assert_eq!(claimed.len(), 1);
     assert!(claimed[0].contains("where is the score kept"), "{}", claimed[0]);
     assert!(notes::was_read(&dir, id));
-    // The run ended before relaying it: its raw text goes next, and the next run's mode decides
-    // whether the answers are included, so they stay untold here.
-    assert_eq!(run.take_notes().len(), 1);
-    assert_eq!(questions::untold(&ws, false).len(), 1, "the next run decides whether to tell it");
+    // The hook already delivered this request. Finishing before relay must not send it again.
+    // Handoff leaves the claim marker and question acknowledgement unchanged.
+    run.running.store(false, Ordering::SeqCst);
+    assert!(run.try_take_notes().unwrap().is_empty(), "a hook-delivered note is not a request for the next run");
+    assert!(run.waiting().is_empty(), "successful handoff removes the delivered note from the queue");
+    assert!(notes::was_read(&dir, id), "finished-run handoff keeps the hook's claim");
+    assert_eq!(questions::untold(&ws, false).len(), 1, "handoff itself does not acknowledge the attached answers");
 }
 
 /// A run as `RebuildRun::start` makes it, without a builder.
@@ -683,6 +730,7 @@ fn bare_run(ws: &Workspace) -> RebuildRun {
         running: Arc::new(AtomicBool::new(true)),
         preview: Arc::default(),
         notes: Arc::default(),
+        returned_notes: Arc::default(),
         clean_room: false,
         feed,
         root: ws.root.clone(),
@@ -713,6 +761,10 @@ fn notes_worker(ws: &Workspace, run: &RebuildRun) -> Worker {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: run.returned_notes.clone(),
     }
 }
 
@@ -729,7 +781,9 @@ fn a_note_left_before_a_stop_keeps_it_across_a_restart() {
         assert_eq!(left.len(), 1, "the note was left for the next run");
         let run = bare_run(ws);
         run.restore_left(left);
-        notes_worker(ws, &run).added(ws, true, true).unwrap().expect("the left note is read");
+        let mut worker = notes_worker(ws, &run);
+        let added = worker.added(ws, true, true).unwrap().expect("the left note is read");
+        deliver_added(&mut worker, ws, &added);
         assert!(run.waiting().is_empty(), "the builder took it");
         deep::stopped(&ws.root)
     }
@@ -1740,6 +1794,10 @@ fn an_api_backend_builds_with_the_build_tools() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     w.attach(&ws).unwrap();
     // The model writes a file with the Build tools, then answers.
@@ -1951,6 +2009,10 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let check = |round| w.run_checks(&ws, &SheetKind, round).unwrap().remove(0);
 
@@ -3375,7 +3437,7 @@ fn a_key_removed_through_a_run_stops_being_spent_by_every_run_and_the_app() {
     drop(shown);
     // The app asks in a project of its own, as a run working in its session would.
     let ws_c = Workspace::create(dir.path(), "c", "Make a game", TargetRef::None).unwrap();
-    app.session().ext.insert(Arc::new(InboxDir(ws_c.inbox_dir())));
+    app.session().ext.insert(Arc::new(InboxDir::new(ws_c.inbox_dir())));
     let store = crate::KeyStore::file_only(dir.path().join("keys.toml"));
     store.set(crate::keys::FAL_KEY, "k-1").unwrap();
     a.load_asset_keys(&store);
@@ -3486,6 +3548,10 @@ pub(crate) fn check_worker(ws: &Workspace, deep: bool) -> Worker {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
@@ -4091,6 +4157,10 @@ fn preparing_the_builders_agent_does_not_lock_up() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let entry = crate::BackendEntry {
         config: crate::BackendConfig {
@@ -4136,6 +4206,10 @@ fn the_run_answers_the_builders_own_check_during_its_turn() {
         self_check: Some((Arc::new(SheetKind), 90.0)),
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let mut builder = ChecksItsWork { root: ws.root.clone(), asked: None, reply: None };
     let reply = w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4177,6 +4251,10 @@ fn a_stopped_build_answers_the_check_it_took() {
         self_check: Some((Arc::new(SheetKind), 90.0)),
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let asks = Inbox::new(self_check::asks_dir(&ws.root));
     let id = asks.post(craft_anything_engine::inbox::RequestKind::Question, "Check the build", "", Vec::new(), false, None).unwrap();
@@ -4195,11 +4273,16 @@ fn a_stopped_build_answers_the_check_it_took() {
 fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
     struct Wrote {
         investigation: PathBuf,
+        stop: CancelToken,
+        sent: bool,
         polls: usize,
     }
     impl Conversation for Wrote {
-        fn send(&mut self, _: &str) {}
+        fn send(&mut self, _: &str) {
+            self.sent = true;
+        }
         fn poll(&mut self) -> Vec<AgentEvent> {
+            assert!(self.sent, "the tool belongs to an accepted turn");
             self.polls += 1;
             if self.polls > 1 {
                 return Vec::new();
@@ -4208,6 +4291,9 @@ fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
             project
                 .store_unknown(&craft_anything_evidence::Unknown::new("What does the save file hold?", "storage", craft_anything_evidence::Severity::default()))
                 .unwrap();
+            // Stop after the accepted turn's tool writes, while the other tool still holds
+            // the session. A stop before submission correctly prevents a new turn entirely.
+            self.stop.cancel();
             vec![AgentEvent::ToolFinished { call_id: "1".into(), tool: "core_unknown_record".into(), ok: true, summary: String::new(), evidence_id: None }]
         }
         fn answer_consent(&mut self, _: &str, _: bool) {}
@@ -4235,10 +4321,10 @@ fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
         Inbox::new(&asks).wait(&id, Duration::from_secs(60), &|| false).expect("the stopped check is answered");
     });
     holding.recv().unwrap();
-    w.stop.cancel();
-    let mut agent = Wrote { investigation: ws.investigation_dir(), polls: 0 };
+    let mut agent = Wrote { investigation: ws.investigation_dir(), stop: w.stop.clone(), sent: false, polls: 0 };
     let err = w.turn_with_wait(&mut ws, &mut agent, "Carry on", true, None, |_, _| panic!("no retry")).unwrap_err();
     holder.join().unwrap();
+    assert!(agent.sent, "the stop happened after the builder accepted the turn");
     assert_eq!(err.code, ErrorCode::Cancelled, "the run still stops");
     assert_eq!(w.engine.session().unknowns().count(), 1, "the view has what the finished tool wrote");
 }
@@ -4247,10 +4333,17 @@ fn a_turn_ended_by_a_stopped_check_still_refreshes_the_investigation() {
 /// waiting on Ghidra can; the view's refresh is given up.
 #[test]
 fn a_stopped_check_does_not_wait_for_a_busy_session() {
-    struct Finished;
+    struct Finished {
+        stop: CancelToken,
+        sent: bool,
+    }
     impl Conversation for Finished {
-        fn send(&mut self, _: &str) {}
+        fn send(&mut self, _: &str) {
+            self.sent = true;
+        }
         fn poll(&mut self) -> Vec<AgentEvent> {
+            assert!(self.sent, "the tool belongs to an accepted turn");
+            self.stop.cancel();
             vec![AgentEvent::ToolFinished { call_id: "1".into(), tool: "core_unknown_record".into(), ok: true, summary: String::new(), evidence_id: None }]
         }
         fn answer_consent(&mut self, _: &str, _: bool) {}
@@ -4276,12 +4369,13 @@ fn a_stopped_check_does_not_wait_for_a_busy_session() {
     Inbox::new(self_check::asks_dir(&ws.root))
         .post(craft_anything_engine::inbox::RequestKind::Question, "Check the build", "", Vec::new(), false, None)
         .unwrap();
-    w.stop.cancel();
+    let mut agent = Finished { stop: w.stop.clone(), sent: false };
     let started = Instant::now();
-    let err = w.turn_with_wait(&mut ws, &mut Finished, "Carry on", true, None, |_, _| panic!("no retry")).unwrap_err();
+    let err = w.turn_with_wait(&mut ws, &mut agent, "Carry on", true, None, |_, _| panic!("no retry")).unwrap_err();
     let took = started.elapsed();
     release.send(()).unwrap();
     holder.join().unwrap();
+    assert!(agent.sent, "the stop happened after the builder accepted the turn");
     assert_eq!(err.code, ErrorCode::Cancelled, "the run still stops");
     assert!(took < Duration::from_secs(20), "the stop waited {took:?} for the session");
 }
@@ -4338,6 +4432,10 @@ fn decompiling_once_is_remembered_by_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let mut builder = Decompiles { events: Vec::new() };
     w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4405,6 +4503,10 @@ fn a_build_says_why_it_refused_a_tool_that_needs_consent() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let mut builder = AsksConsent::default();
     w.turn(&mut ws, &mut builder, "Build it.", true, None).unwrap();
@@ -4656,6 +4758,10 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let dir = notes::notes_dir(&ws.inbox_dir());
     notes::hand_over(&dir, 1, "make the header blue", None).unwrap();
@@ -4672,9 +4778,11 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
     assert_eq!(shown, ["make the header blue"], "it joins the feed as soon as the builder took it");
     assert!(!notes::was_read(&dir, 1), "its files are gone");
     // After the turn, only the note nobody took is sent, and no hook can hand it over again.
-    let (follow, _) = w.added(&mut ws, true, true).unwrap().unwrap();
+    let added = w.added(&mut ws, true, true).unwrap().unwrap();
+    let follow = &added.prompt;
     assert!(follow.contains("add a footer") && !follow.contains("make the header blue"), "{follow}");
     assert!(notes::claim(&dir).is_empty());
+    deliver_added(&mut w, &mut ws, &added);
 }
 
 /// From a live Next.js + shadcn/ui clone of a fixture page (R2.3): the builder writes its own
@@ -5115,6 +5223,10 @@ fn a_session_left_on_another_computer_starts_a_new_one_from_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let first = resumed_elsewhere("THE BRIEF", &ws.manifest.last_reply, None);
     let reply = w.turn(&mut ws, &mut agent, "The person asks: make it blue", true, Some(first)).unwrap();
@@ -5173,6 +5285,10 @@ fn a_missing_session_with_nothing_to_start_from_is_said_plainly() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let e = w
         .turn_with_wait(&mut ws, &mut agent, "Carry on.", true, None, |_, _| panic!("a missing session without a fresh start must not be retried"))
@@ -5242,6 +5358,10 @@ fn the_builders_conversation_travels_with_the_project() {
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
     let adapter = KeepsSessions(store.path().to_path_buf());
     // No session yet, or one this computer doesn't have: nothing to keep, nothing said.
@@ -5322,6 +5442,10 @@ fn waiting_for_another_analysis(d: &Path, limit_secs: u64) -> (Worker, std::sync
         self_check: None,
         reset_progress_after_notes: false,
         taken_in_turn: Vec::new(),
+        accepted_in_turn: false,
+        sending_notes: None,
+        pending_read: Vec::new(),
+        returned_notes: Arc::default(),
     };
 
     // Another process is already analysing this program: a fresh lock beside its project.
@@ -5418,6 +5542,10 @@ fn a_later_run_opens_the_projects_program_again_for_the_builder() {
             self_check: None,
             reset_progress_after_notes: false,
             taken_in_turn: Vec::new(),
+            accepted_in_turn: false,
+            sending_notes: None,
+            pending_read: Vec::new(),
+            returned_notes: Arc::default(),
         };
         w.reopen_target(&mut ws, app.as_ref(), true, deep).unwrap();
         assert!(w.engine.session().shared_targets().is_empty(), "a builder over SSH isn't handed this computer's targets");
@@ -5482,10 +5610,10 @@ fn a_busy_stop_lock_never_fails_a_request() {
     craft_anything_engine::tools::deep::stop_for(&ws.root).unwrap();
     let lock = std::fs::OpenOptions::new().read(true).write(true).open(ws.root.join(craft_anything_engine::tools::deep::STOP_LOCK)).unwrap();
     lock.lock().unwrap();
-    super::let_ghidra_run_again(&ws.root, std::time::SystemTime::now());
+    super::let_ghidra_run_again(&ws, std::time::SystemTime::now());
     assert!(craft_anything_engine::tools::deep::stopped(&ws.root), "couldn't take the lock, so it stays off");
     lock.unlock().unwrap();
-    super::let_ghidra_run_again(&ws.root, std::time::SystemTime::now());
+    super::let_ghidra_run_again(&ws, std::time::SystemTime::now());
     assert!(!craft_anything_engine::tools::deep::stopped(&ws.root));
 }
 

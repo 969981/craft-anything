@@ -167,7 +167,7 @@ impl Worker {
     /// Answer the builder's own check requests during its turn (once the build loop has started).
     pub(super) fn answer_self_checks(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
         let Some((kind, good_enough)) = self.self_check.clone() else { return Ok(()) };
-        let asks = Inbox::new(asks_dir(&ws.root));
+        let asks = Inbox::for_project(ws, asks_dir(&ws.root));
         for r in asks.pending() {
             let mark = taken_mark(&ws.root, &r.id);
             if let Some(mark) = &mark

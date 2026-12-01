@@ -30,6 +30,14 @@ pub enum Stopped {
     Nothing,
 }
 
+/// An event with the project that produced it, including a queue entry that failed to start.
+/// The captured owner distinguishes projects that have occupied the same folder.
+pub struct ProjectEvent {
+    pub root: PathBuf,
+    pub project: Option<craft_anything_engine::workspace::ProjectIdentity>,
+    pub event: RunEvent,
+}
+
 pub struct RunSet {
     limit: usize,
     /// Running and finished runs (a finished one keeps its preview and unsent notes).
@@ -98,19 +106,27 @@ impl RunSet {
     /// Every run's new events, by project folder, then start queued runs in the places that came
     /// free. A queued run that can't start gives a `Finished { ok: false }` with the reason.
     pub fn poll(&mut self, hub: &AiHub) -> Vec<(PathBuf, RunEvent)> {
-        let mut out: Vec<(PathBuf, RunEvent)> = Vec::new();
+        self.poll_with_identity(hub).into_iter().map(|update| (update.root, update.event)).collect()
+    }
+
+    /// Like [`Self::poll`], retaining the original owner even when a failed queued start has
+    /// already left the queue and another project now occupies its folder.
+    pub fn poll_with_identity(&mut self, hub: &AiHub) -> Vec<ProjectEvent> {
+        let mut out = Vec::new();
         for (root, run) in &mut self.runs {
-            out.extend(run.poll().into_iter().map(|e| (root.clone(), e)));
+            let project = run.project_identity().ok().cloned();
+            out.extend(run.poll().into_iter().map(|event| ProjectEvent { root: root.clone(), project: project.clone(), event }));
         }
         while self.active() < self.limit {
-            let Some((ws, opts)) = self.queue.pop_front() else { break };
+            let Some((mut ws, opts)) = self.queue.pop_front() else { break };
+            let project = ws.identity().ok().cloned();
             // The project as it is now (its Builder may have been changed while it waited), the copy
             // `RebuildRun::start` reads too.
-            let ws = Workspace::open(&ws.root).unwrap_or(ws);
+            let refreshed = ws.reload();
             let root = ws.root.clone();
             let mut keep = ws.clone();
             let saved = queued_request::QueuedRequest::from_options(&opts);
-            let started = queued_request::validate(&ws).and_then(|()| (self.starter)(hub, ws, opts));
+            let started = refreshed.and_then(|()| queued_request::validate(&ws)).and_then(|()| (self.starter)(hub, ws, opts));
             match started {
                 Ok(run) => {
                     queued_request::finished(&keep, saved.as_ref());
@@ -119,7 +135,7 @@ impl RunSet {
                 Err(e) => {
                     let message = e.for_people();
                     let _ = keep.set_status(Status::NeedsYou, message.clone());
-                    out.push((root, RunEvent::Finished { ok: false, message, paused: false }));
+                    out.push(ProjectEvent { root, project, event: RunEvent::Finished { ok: false, message, paused: false } });
                 }
             }
         }
@@ -143,6 +159,11 @@ impl RunSet {
     /// Its place in the queue (1 starts next).
     pub fn position(&self, root: &Path) -> Option<usize> {
         self.queue.iter().position(|(ws, _)| ws.root == root).map(|i| i + 1)
+    }
+
+    /// The queued project's captured workspace, without reopening its path.
+    pub fn queued_workspace(&self, root: &Path) -> Option<&Workspace> {
+        self.queue.iter().find(|(ws, _)| ws.root == root).map(|(ws, _)| ws)
     }
 
     /// The waiting request has not reached its run's feed yet. Display its exact words and
@@ -305,6 +326,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a = Workspace::create(d.path(), "A", "A game", TargetRef::None).unwrap();
         let b = Workspace::create(d.path(), "B", "A game", TargetRef::None).unwrap();
+        std::fs::remove_dir_all(b.inbox_dir()).unwrap();
         std::fs::write(b.inbox_dir(), b"not a folder").unwrap();
         let hub = hub();
         let mut set = RunSet::new(1).with_starter(StandIns::new().starter());
@@ -537,6 +559,32 @@ mod tests {
         assert!(events.contains(&(b.root.clone(), RunEvent::Finished { ok: false, message: "No coding agent.".into(), paused: false })), "{events:?}");
         assert!(!set.any_busy());
         assert_eq!(Workspace::open(&b.root).unwrap().manifest.status, Status::NeedsYou);
+    }
+
+    #[test]
+    fn a_queued_old_request_cannot_start_in_a_recreated_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let running = Workspace::create(directory.path(), "Running", "Hold the slot", TargetRef::None).unwrap();
+        let queued = Workspace::create(directory.path(), "Queued", "Original project", TargetRef::None).unwrap();
+        let fake = StandIns::new();
+        let hub = hub();
+        let mut set = RunSet::new(1).with_starter(fake.starter());
+        set.start(&hub, running.clone(), RunOptions::default()).unwrap();
+        assert_eq!(
+            set.start(&hub, queued.clone(), RunOptions { message: Some("Old follow-up".into()), ..Default::default() }).unwrap(),
+            Started::Queued { position: 1 }
+        );
+        queued.clone().delete().unwrap();
+        let replacement = Workspace::create_at(&queued.root, "Replacement", "New project", TargetRef::None, None).unwrap();
+        let manifest = std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+        fake.finish(&running.root);
+        let events = set.poll(&hub);
+        assert_eq!(fake.started(), [running.root], "the old queued task must not reach a starter with a replacement's identity");
+        assert!(events.iter().any(
+            |(root, event)| root == &queued.root && matches!(event, RunEvent::Finished { ok: false, message, .. } if message.contains("deleted, replaced"))
+        ));
+        assert_eq!(set.position(&queued.root), None);
+        assert_eq!(std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
     }
 
     #[test]

@@ -138,7 +138,7 @@ fn requested(text: &str) -> Option<WebsiteLanguage> {
 
 pub(super) fn record(ws: &mut Workspace, requests: &[&str]) -> Result<(), ToolError> {
     // A worker may have waited while an earlier run changed the person's choice.
-    let saved = Workspace::open(&ws.root)?.manifest.website_language;
+    let saved = ws.identity()?.workspace()?.manifest.website_language;
     let initial = saved.clone().or_else(|| requested(&ws.manifest.request));
     let next = requests.iter().filter_map(|text| requested(text)).next_back().or(initial);
     if next != saved {

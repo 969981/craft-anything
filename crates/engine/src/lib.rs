@@ -739,7 +739,7 @@ mod tests {
         let start = |name: &str| {
             let ws = Workspace::create(d.path(), name, "A game", TargetRef::None).unwrap();
             let run = app.for_a_run(crate::testing::session);
-            run.session().ext.insert(std::sync::Arc::new(InboxDir(ws.inbox_dir())));
+            run.session().ext.insert(std::sync::Arc::new(InboxDir::new(ws.inbox_dir())));
             (ws, run)
         };
         let ((ws_a, a), (ws_b, b)) = (start("A"), start("B"));

@@ -11,11 +11,13 @@ use crate::{CraftApp, Done, chat, icons, prompt_box, widgets};
 use craft_anything_ai::AgentEvent;
 use craft_anything_ai::rebuild::activity::{Action, ActivityNow};
 use craft_anything_ai::rebuild::feed::{self, apply};
-use craft_anything_ai::rebuild::{self, AppKind, KindRegistry, KindWords, Note, RebuildRun, RunEvent, RunOptions, Started, Step, Stopped, TargetKind};
+use craft_anything_ai::rebuild::{
+    self, AppKind, KindRegistry, KindWords, Note, ProjectEvent, RebuildRun, RunEvent, RunOptions, Started, Step, Stopped, TargetKind,
+};
 use craft_anything_engine::inbox::{Answer, Inbox, Request, RequestKind};
 use craft_anything_engine::outputs::CargoEnv;
 use craft_anything_engine::tools::project_tools::USAGE_RESET_TOOL;
-use craft_anything_engine::workspace::{CheckResult, Status, TargetRef, Workspace, suggest_name};
+use craft_anything_engine::workspace::{CheckResult, ProjectIdentity, Status, TargetRef, Workspace, suggest_name};
 use egui::{Color32, RichText, Ui, Vec2};
 use std::path::{Path, PathBuf};
 
@@ -29,10 +31,11 @@ pub(crate) struct ConversationJobs {
     language: Option<String>,
     /// A finished run's saved feed already includes these, but usage and completion still
     /// belong to the next poll. Synthetic queued-start failures never enter this list.
-    bookkeeping: Vec<(PathBuf, RunEvent)>,
+    bookkeeping: Vec<ProjectEvent>,
 }
 
 struct QueuedUser {
+    project: ProjectIdentity,
     before: Option<std::time::Instant>,
     user: UserItem,
 }
@@ -40,6 +43,7 @@ struct QueuedUser {
 struct ConversationRead {
     job: Option<u64>,
     root: PathBuf,
+    project: Option<ProjectIdentity>,
     /// Distinguish a newly started run from a finished one retained by RunSet.
     run: Option<std::time::Instant>,
     from_run: bool,
@@ -61,6 +65,18 @@ fn delivery_notice(notice: feed::DeliveryNotice<'_>) -> String {
     }
 }
 
+fn same_project(left: &Workspace, right: &Workspace) -> bool {
+    matches!((left.identity(), right.identity()), (Ok(left), Ok(right)) if left == right)
+}
+
+fn run_belongs_to(run: &RebuildRun, ws: &Workspace) -> bool {
+    matches!((run.project_identity(), ws.identity()), (Ok(run), Ok(project)) if run == project)
+}
+
+fn project_matches(project: Option<&ProjectIdentity>, ws: &Workspace) -> bool {
+    project.is_some_and(|project| ws.identity().is_ok_and(|shown| shown == project))
+}
+
 // ---- controller -------------------------------------------------------------------------------
 
 impl CraftApp {
@@ -71,12 +87,12 @@ impl CraftApp {
 
     /// The open project is building or waiting its turn.
     fn running(&self) -> bool {
-        self.workspace.as_ref().is_some_and(|ws| self.runs.is_busy(&ws.root))
+        self.open_run().is_some_and(RebuildRun::is_running) || self.queue_position().is_some()
     }
 
     /// The open project's run, working or finished.
     fn open_run(&self) -> Option<&RebuildRun> {
-        self.workspace.as_ref().and_then(|ws| self.runs.get(&ws.root))
+        self.workspace.as_ref().and_then(|ws| self.runs.get(&ws.root).filter(|run| run_belongs_to(run, ws)))
     }
 
     /// Fold the open project's plan card (#504). Only between runs: the saved conversation keeps
@@ -93,7 +109,8 @@ impl CraftApp {
 
     /// The open project's place in the queue (1 starts next).
     pub fn queue_position(&self) -> Option<usize> {
-        self.workspace.as_ref().and_then(|ws| self.runs.position(&ws.root))
+        let ws = self.workspace.as_ref()?;
+        self.runs.queued_workspace(&ws.root).filter(|queued| same_project(queued, ws)).and_then(|_| self.runs.position(&ws.root))
     }
 
     /// Start a new project from the Home prompt.
@@ -200,7 +217,7 @@ impl CraftApp {
             // The project already has a conversation: keep it, and append the request. The run
             // records the request in the feed when it starts; the app only reads the feed.
             self.state.feed = saved_feed;
-            self.workspace = Some(ws.clone());
+            self.set_workspace(ws.clone());
             self.read_conversation(&ws);
             self.state.feed.push(FeedItem::User(UserItem::Text(request.clone())));
         } else {
@@ -233,14 +250,53 @@ impl CraftApp {
     }
 
     /// Start a run, or queue it when as many as Settings allows are already building.
-    fn launch(&mut self, ws: Workspace, opts: RunOptions) -> Result<Started, craft_anything_engine::evidence::ToolError> {
+    /// Return a replacement user row when retained notes were added to the caller's request.
+    fn launch(&mut self, ws: Workspace, mut opts: RunOptions) -> Result<(Started, Option<UserItem>), craft_anything_engine::evidence::ToolError> {
         self.runs.set_limit(self.settings.build.parallel);
         // Cleared even when the start fails, so an error card never shows an earlier run's use,
         // but not for a second start of a project already building, which is turned down.
         if !self.runs.is_running(&ws.root) && self.runs.position(&ws.root).is_none() {
             self.last_run.remove(&ws.root);
         }
-        self.runs.start(&self.hub, ws, opts)
+        // A rejected automatic handoff leaves its notes with the finished run. A later
+        // Continue or new message must carry those memory-only notes too, before replacing it.
+        let mut adopted = None;
+        let handoff = if let Some(run) = self.runs.get(&ws.root).filter(|run| !run.is_running() && run_belongs_to(run, &ws)) {
+            let mut ids: Vec<_> = run.waiting().iter().map(|note| note.id).collect();
+            let left = run.try_pending_notes()?;
+            for note in &left {
+                if !ids.contains(&note.id) {
+                    ids.push(note.id);
+                }
+            }
+            let pending: Vec<_> = left.into_iter().filter(|note| !opts.carried_notes.contains(&rebuild::notes::Carried::from(note))).collect();
+            if !pending.is_empty() {
+                let join = |part: fn(&Note) -> &str, last: Option<String>| {
+                    pending.iter().map(|note| part(note).to_owned()).chain(last).collect::<Vec<_>>().join("\n\n")
+                };
+                opts.message = Some(join(|note| &note.text, opts.message.take()));
+                opts.shown = Some(join(|note| &note.shown, opts.shown.take()));
+                opts.shown_pictures = pending.iter().flat_map(|note| note.pictures.clone()).chain(opts.shown_pictures).collect();
+                opts.carried_notes.extend(pending.iter().map(rebuild::notes::Carried::from));
+                adopted = opts.shown.as_ref().map(|shown| UserItem::new(shown.clone(), opts.shown_pictures.clone()));
+            }
+            Some((run.started(), ids))
+        } else {
+            None
+        };
+        let root = ws.root.clone();
+        let started = self.runs.start(&self.hub, ws, opts)?;
+        if let Some((before, ids)) = handoff {
+            // A running successor already replaced the old run; a queued successor leaves it
+            // retained. Only that exact instance may acknowledge the accepted batch.
+            if matches!(started, Started::Queued { .. })
+                && let Some(run) = self.runs.get(&root).filter(|run| run.started() == before)
+            {
+                run.acknowledge_notes(&ids);
+            }
+            self.drafts.retain(|_, draft| draft.root != root);
+        }
+        Ok((started, adopted))
     }
 
     /// `shown`: the person's message as the feed shows it (already in the app's feed), and the
@@ -250,22 +306,54 @@ impl CraftApp {
         self.start_run_with(ws, opts);
     }
 
-    fn start_run_with(&mut self, ws: Workspace, opts: RunOptions) {
+    /// Keep the installed workspace's captured owner for drafts saved after switching away.
+    pub(crate) fn set_workspace(&mut self, ws: Workspace) {
+        if let Ok(project) = ws.identity() {
+            let previous = self.project_draft_roots.insert(project.root().to_path_buf(), (project.clone(), ws.root.clone()));
+            match previous {
+                Some((owner, root)) if owner != *project => {
+                    self.state.unsent.remove(&root);
+                }
+                Some((_, root)) if root != ws.root && !self.state.unsent.contains_key(&ws.root) => {
+                    if let Some(draft) = self.state.unsent.remove(&root) {
+                        self.state.unsent.insert(ws.root.clone(), draft);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.workspace = Some(ws);
+    }
+
+    fn start_run_with(&mut self, ws: Workspace, opts: RunOptions) -> bool {
         self.preview = None;
         self.state.screen = Screen::Project;
+        let optimistic = opts.shown.as_ref().and_then(|shown| {
+            let item = FeedItem::User(UserItem::new(shown.clone(), opts.shown_pictures.clone()));
+            self.state.feed.len().checked_sub(1).filter(|row| self.state.feed.get(*row) == Some(&item)).map(|row| (row, item))
+        });
         let started = self.launch(ws.clone(), opts);
-        let began = matches!(started, Ok(Started::Running | Started::Queued { .. }));
+        let began = started.is_ok();
+        if let Ok((_, Some(user))) = &started {
+            // A manual retry can adopt retained notes that weren't in its optimistic row.
+            // Reconcile only that attempt, keeping earlier messages and local error details.
+            let item = FeedItem::User(user.clone());
+            match optimistic.and_then(|(row, previous)| self.state.feed.get_mut(row).filter(|item| **item == previous)) {
+                Some(row) => *row = item,
+                None => self.state.feed.push(item),
+            }
+        }
         match started {
-            Ok(Started::Running) => {
+            Ok((Started::Running, _)) => {
                 self.conversation_jobs.queued.remove(&ws.root);
             }
-            Ok(Started::Queued { .. }) => {
-                self.remember_queued_user(&ws.root);
+            Ok((Started::Queued { .. }, _)) => {
+                self.remember_queued_user(&ws);
                 self.toast(tr("Another build is working, so this one waits its turn."), false);
             }
             Err(e) => self.state.feed.push(FeedItem::Error { message: e.message, remediation: e.remediation, log: None }),
         }
-        self.workspace = Some(ws);
+        self.set_workspace(ws);
         if self.conversation_jobs.reading.is_some()
             && began
             && let Some(ws) = self.workspace.clone()
@@ -276,6 +364,7 @@ impl CraftApp {
             self.read_conversation(&ws);
         }
         self.refresh_projects();
+        began
     }
 
     /// Show a project: a building one's conversation comes from its run, any other's from what
@@ -289,23 +378,45 @@ impl CraftApp {
     /// unlisted folder (#2340).
     pub(crate) fn open_workspace_mode(&mut self, ws: Workspace, remember: bool) {
         let root = ws.root.clone();
-        let same = self.workspace.as_ref().is_some_and(|w| w.root == ws.root);
+        let identity = ws.identity().ok().cloned();
+        let wait_root = identity.as_ref().map_or(root.as_path(), ProjectIdentity::root).to_path_buf();
+        let previous_draft =
+            identity.as_ref().and_then(|project| self.project_draft_roots.insert(project.root().to_path_buf(), (project.clone(), root.clone())));
+        let same = self.workspace.as_ref().is_some_and(|w| same_project(w, &ws));
         if !same {
             // What was typed here stays with this project; the next one's comes back.
             let typed = (std::mem::take(&mut self.state.project_input), std::mem::take(&mut self.state.project_attachments));
             if let Some(old) = &self.workspace
+                && old.root != ws.root
                 && (!typed.0.trim().is_empty() || !typed.1.is_empty())
             {
                 self.state.unsent.insert(old.root.clone(), typed);
             }
-            (self.state.project_input, self.state.project_attachments) = self.state.unsent.remove(&ws.root).unwrap_or_default();
+            let saved_root = match previous_draft {
+                Some((project, saved_root)) if identity.as_ref() == Some(&project) => saved_root,
+                Some((_, saved_root)) => {
+                    self.state.unsent.remove(&saved_root);
+                    root.clone()
+                }
+                None => root.clone(),
+            };
+            // A deferred request belongs to the old incarnation, including pictures saved
+            // while another project was showing. A replacement must not inherit that draft.
+            if self.send_after_checks.get(&wait_root).is_some_and(|project| identity.as_ref() != Some(project)) {
+                self.state.unsent.remove(&saved_root);
+                self.send_after_checks.remove(&wait_root);
+            }
+            (self.state.project_input, self.state.project_attachments) = self.state.unsent.remove(&saved_root).unwrap_or_default();
+            if let Some(identity) = &identity {
+                self.restore_saved_project_draft(identity);
+            }
             // Events so far go to the project they belong to before the screen changes.
             self.poll_run();
             self.preview = None;
             self.read_conversation(&ws);
             self.load_asked(&ws);
         }
-        self.workspace = Some(ws.clone());
+        self.set_workspace(ws.clone());
         if remember {
             if !self.projects.iter().any(|p| p.root == ws.root) {
                 self.projects.insert(0, ws);
@@ -317,8 +428,29 @@ impl CraftApp {
         self.refresh_side_panel();
         self.state.screen = Screen::Project;
         // A Send pressed before its picture checks finished, on a project they left: send now.
-        if !self.pending_attach_checks.contains_key(&root) && self.send_after_checks.remove(&root) {
+        let checking = self.pending_attach_checks.get(&wait_root).is_some_and(|(project, left)| *left > 0 && identity.as_ref() == Some(project));
+        if !checking
+            && let Some(project) = self.send_after_checks.get(&wait_root)
+            && identity.as_ref() == Some(project)
+        {
+            self.send_after_checks.remove(&wait_root);
             self.send_message();
+        }
+        self.restore_failed_message();
+    }
+
+    fn restore_saved_project_draft(&mut self, project: &ProjectIdentity) {
+        if !self.state.project_input.trim().is_empty() || !self.state.project_attachments.is_empty() {
+            return;
+        }
+        let saved_root = self
+            .restored_project_drafts
+            .iter()
+            .find_map(|(root, draft)| draft.identity.as_ref().is_some_and(|identity| identity.matches(project)).then(|| root.clone()));
+        if let Some(root) = saved_root
+            && let Some(draft) = self.restored_project_drafts.remove(&root)
+        {
+            self.state.project_input = draft.text;
         }
     }
 
@@ -340,16 +472,28 @@ impl CraftApp {
         if self.running() {
             return;
         }
-        let Some(ws) = self.workspace.clone() else { return };
+        let Some(mut ws) = self.workspace.clone() else { return };
+        if let Err(error) = ws.reload() {
+            self.state.feed.push(FeedItem::Error { message: error.message, remediation: error.remediation, log: None });
+            return;
+        }
         let Some(backend) = self.builder_backend(ws.manifest.builder.as_deref()) else { return self.need_builder(false) };
-        let ws = Workspace::open(&ws.root).unwrap_or(ws);
         let opts = RunOptions { continuing: true, ..self.run_options(Some(backend), None, None, Vec::new()) };
         self.start_run_with(ws, opts);
     }
 
     pub fn pause(&mut self) {
         let Some(root) = self.workspace.as_ref().map(|w| w.root.clone()) else { return };
-        match self.runs.stop(&root) {
+        let stopped = if self.queue_position().is_some() {
+            self.runs.stop(&root)
+        } else if let Some(run) = self.open_run().filter(|run| run.is_running()) {
+            // RunSet::stop prioritizes a queued request, which may belong to a replacement.
+            run.stop();
+            Stopped::Stopping
+        } else {
+            Stopped::Nothing
+        };
+        match stopped {
             Stopped::Unqueued => {
                 self.conversation_jobs.queued.remove(&root);
                 apply(&mut self.state.feed, &RunEvent::Finished { ok: false, message: "Paused.".into(), paused: true });
@@ -373,7 +517,7 @@ impl CraftApp {
         let job = self.jobs.spawn(tr("Send the answer"), false, move |_| {
             let result = match sender {
                 Some(sender) => sender.answer_as(&id, &answer, &shown),
-                None => Inbox::new(ws.inbox_dir()).answer_recorded(&ws, &id, &answer, &shown),
+                None => Inbox::for_project(&ws, ws.inbox_dir()).answer_recorded(&ws, &id, &answer, &shown),
             };
             Ok(Done::ProjectAnswer { root: ws.root, id, shown, result })
         });
@@ -384,40 +528,49 @@ impl CraftApp {
     /// events still reach usage, attention and completion handling on the same frame.
     pub(crate) fn read_conversation(&mut self, ws: &Workspace) {
         self.conversation_jobs.language = Some(crate::i18n::language());
-        self.remember_queued_user(&ws.root);
-        let run = self.runs.get_mut(&ws.root);
+        self.remember_queued_user(ws);
+        let project = ws.identity().ok().cloned();
+        let run = self.runs.get_mut(&ws.root).filter(|run| run_belongs_to(run, ws));
         let from_run = run.as_ref().is_some_and(|run| run.is_running());
         let started = run.as_ref().map(|run| run.started());
         if let Some(run) = run
             && !from_run
         {
-            self.conversation_jobs.bookkeeping.extend(run.poll().into_iter().map(|event| (ws.root.clone(), event)));
+            self.conversation_jobs.bookkeeping.extend(run.poll().into_iter().map(|event| ProjectEvent {
+                root: ws.root.clone(),
+                project: project.clone(),
+                event,
+            }));
         }
-        if !self.workspace.as_ref().is_some_and(|open| open.root == ws.root) {
+        if !self.workspace.as_ref().is_some_and(|open| same_project(open, ws)) {
             self.state.feed.clear();
-            if let Some(queued) = self.conversation_jobs.queued.get(&ws.root) {
+            if let Some(queued) = self.conversation_jobs.queued.get(&ws.root).filter(|queued| project_matches(Some(&queued.project), ws)) {
                 self.state.feed.push(FeedItem::User(queued.user.clone()));
             }
         }
         // A replacement read (for example, after a language change) still owes the local
         // rows added after the original snapshot began. A different run owns its own feed.
-        let previous = self.conversation_jobs.reading.take().filter(|read| read.root == ws.root && read.run == started);
+        let previous = self.conversation_jobs.reading.take().filter(|read| read.root == ws.root && read.project == project && read.run == started);
         let retained_items = previous.as_ref().map_or(self.state.feed.len(), |read| read.retained_items.min(self.state.feed.len()));
         // Disk reads cannot include synthetic events from a failed queued start. A fresh
         // live snapshot does include its writer's events and must not replay them again.
         let events = previous.filter(|read| !read.from_run && !from_run).map_or_else(Vec::new, |read| read.events);
         self.conversation_jobs.reading =
-            Some(ConversationRead { job: None, root: ws.root.clone(), run: started, from_run, retained_items, retried: false, events });
+            Some(ConversationRead { job: None, root: ws.root.clone(), project, run: started, from_run, retained_items, retried: false, events });
         if !from_run {
             self.read_conversation_from(ws.clone(), None);
         }
     }
 
-    fn remember_queued_user(&mut self, root: &Path) {
+    fn remember_queued_user(&mut self, ws: &Workspace) {
+        let root = &ws.root;
         let before = self.runs.get(root).map(RebuildRun::started);
-        if let Some(user) = self.runs.queued_user(root) {
-            self.conversation_jobs.queued.insert(root.to_path_buf(), QueuedUser { before, user });
-        } else if self.conversation_jobs.queued.get(root).is_some_and(|queued| queued.before != before) {
+        if let Some(queued) = self.runs.queued_workspace(root).filter(|queued| same_project(queued, ws))
+            && let Ok(project) = queued.identity()
+            && let Some(user) = self.runs.queued_user(root)
+        {
+            self.conversation_jobs.queued.insert(root.to_path_buf(), QueuedUser { project: project.clone(), before, user });
+        } else if self.conversation_jobs.queued.get(root).is_some_and(|queued| queued.before != before || !project_matches(Some(&queued.project), ws)) {
             self.conversation_jobs.queued.remove(root);
         }
     }
@@ -449,10 +602,10 @@ impl CraftApp {
             return;
         }
         let Some(read) = self.conversation_jobs.reading.take() else { return };
-        if !self.workspace.as_ref().is_some_and(|ws| ws.root == root) {
+        let Some(ws) = self.workspace.as_ref().filter(|ws| ws.root == root && project_matches(read.project.as_ref(), ws)) else {
             return;
-        }
-        if let Some(queued) = self.conversation_jobs.queued.get(&root) {
+        };
+        if let Some(queued) = self.conversation_jobs.queued.get(&root).filter(|queued| project_matches(Some(&queued.project), ws)) {
             items.push(FeedItem::User(queued.user.clone()));
         }
         for event in read.events {
@@ -471,7 +624,7 @@ impl CraftApp {
         self.conversation_jobs.answers.retain(|_, pending| *pending != job);
         if self.conversation_jobs.reading.as_ref().is_some_and(|read| read.job == Some(job))
             && let Some(mut read) = self.conversation_jobs.reading.take()
-            && let Some(ws) = self.workspace.clone().filter(|ws| ws.root == read.root)
+            && let Some(ws) = self.workspace.clone().filter(|ws| ws.root == read.root && project_matches(read.project.as_ref(), ws))
         {
             if !read.retried {
                 // A failed thread start or receipt projection must not leave an opened
@@ -529,15 +682,16 @@ impl CraftApp {
         self.runs.set_limit(self.settings.build.parallel);
         let mut events = std::mem::take(&mut self.conversation_jobs.bookkeeping);
         let already_displayed = events.len();
-        events.extend(self.runs.poll(&self.hub));
-        crate::raw_view::record_runs(&mut self.raw, events.get(already_displayed..).unwrap_or_default());
+        events.extend(self.runs.poll_with_identity(&self.hub));
+        let raw_events: Vec<_> = events.iter().skip(already_displayed).map(|update| (update.root.clone(), update.event.clone())).collect();
+        crate::raw_view::record_runs(&mut self.raw, &raw_events);
         self.conversation_jobs.queued.retain(|root, queued| self.runs.get(root).map(RebuildRun::started) == queued.before);
-        let open = self.workspace.as_ref().map(|w| w.root.clone());
+        let open = self.workspace.clone();
         let mut refreshed = None;
         if let Some(ws) = self.workspace.clone()
-            && let Some(read) = self.conversation_jobs.reading.as_mut().filter(|read| read.root == ws.root)
+            && let Some(read) = self.conversation_jobs.reading.as_mut().filter(|read| read.root == ws.root && project_matches(read.project.as_ref(), &ws))
         {
-            let run = self.runs.get(&ws.root).map(RebuildRun::started);
+            let run = self.runs.get(&ws.root).filter(|run| run_belongs_to(run, &ws)).map(RebuildRun::started);
             // A queued run can start and finish before the next frame. Its identity, rather
             // than its running flag, tells us to replace the older saved-feed read. A failed
             // queued start retains the old identity, so its synthetic error is still shown.
@@ -551,8 +705,9 @@ impl CraftApp {
             }
             if read.job.is_none() {
                 if read.from_run {
-                    if let Some((items, pending)) = self.runs.get_mut(&ws.root).and_then(RebuildRun::try_snapshot) {
-                        events.extend(pending.into_iter().map(|event| (ws.root.clone(), event)));
+                    if let Some((items, pending)) = self.runs.get_mut(&ws.root).filter(|run| run_belongs_to(run, &ws)).and_then(RebuildRun::try_snapshot) {
+                        let project = ws.identity().ok().cloned();
+                        events.extend(pending.into_iter().map(|event| ProjectEvent { root: ws.root.clone(), project: project.clone(), event }));
                         refreshed = Some(ws.root.clone());
                         self.read_conversation_from(ws, Some(items));
                     } else if let Some(ctx) = self.jobs.repaint_ctx() {
@@ -569,8 +724,9 @@ impl CraftApp {
             return;
         }
         let mut finished = Vec::new();
-        for (index, (root, e)) in events.iter().enumerate() {
-            if open.as_ref() == Some(root) {
+        for (index, ProjectEvent { root, project, event: e }) in events.iter().enumerate() {
+            let shown = open.as_ref().is_some_and(|ws| &ws.root == root && project_matches(project.as_ref(), ws));
+            if shown {
                 if index >= already_displayed && refreshed.as_ref() != Some(root) {
                     if let Some(read) = self.conversation_jobs.reading.as_mut().filter(|read| &read.root == root) {
                         read.events.push(e.clone());
@@ -583,16 +739,19 @@ impl CraftApp {
                 }
             }
             // The run saves its usage at each agent turn and when it ends; read it again then.
-            if matches!(e, RunEvent::Ask(_)) {
+            let attention = shown || open.as_ref().is_none_or(|ws| &ws.root != root);
+            if matches!(e, RunEvent::Ask(_)) && attention {
                 self.asking.insert(root.clone());
                 self.attention = true;
             }
             let clock = self.usage.entry(root.clone()).or_default();
             match e {
                 RunEvent::Finished { .. } => {
-                    self.asking.remove(root);
+                    if attention {
+                        self.asking.remove(root);
+                    }
                     clock.saved_again(root, false);
-                    finished.push(root.clone());
+                    finished.push((root.clone(), project.clone()));
                 }
                 RunEvent::Agent(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) => {
                     clock.saved_again(root, true);
@@ -605,23 +764,57 @@ impl CraftApp {
                 _ => {}
             }
         }
-        if events.iter().any(|(root, _)| open.as_ref() == Some(root)) {
+        if events.iter().any(|update| open.as_ref().is_some_and(|ws| ws.root == update.root && project_matches(update.project.as_ref(), ws))) {
             self.refresh_side_panel();
         }
         if finished.is_empty() {
             return;
         }
         self.refresh_projects();
-        for root in finished {
-            // Every note of a finished run was read or goes next: none can be taken back now.
-            self.drafts.retain(|_, d| d.root != root);
+        for (root, project) in finished {
+            // A failed queued start can share a path with a retained run from another
+            // incarnation. Only that run's own completion can collect its pending notes.
+            if !self.runs.get(&root).is_some_and(|run| matches!((run.project_identity(), project.as_ref()), (Ok(owner), Some(project)) if owner == project)) {
+                continue;
+            }
             // Notes the builder didn't get to (it finished, or "Send now" stopped it) go next.
-            let left = self.runs.get(&root).map(RebuildRun::take_notes).unwrap_or_default();
+            // Inspect without draining: choosing a builder or accepting the next run can fail.
+            let checked: Vec<_> = self.runs.get(&root).into_iter().flat_map(RebuildRun::waiting).map(|note| note.id).collect();
+            let left = match self.runs.get(&root).map(RebuildRun::try_pending_notes).transpose() {
+                Ok(notes) => notes.unwrap_or_default(),
+                Err(error) => {
+                    self.toast(error.message, true);
+                    continue;
+                }
+            };
+            if left.is_empty() {
+                // These snapshot notes were already read; later additions are not in `checked`.
+                if let Some(run) = self.runs.get(&root) {
+                    run.acknowledge_notes(&checked);
+                }
+                self.drafts.retain(|_, draft| draft.root != root);
+            }
             let join = |part: fn(&Note) -> &str| left.iter().map(part).collect::<Vec<_>>().join("\n\n");
             let (message, shown) = (join(|n| &n.text), join(|n| &n.shown));
             let pictures: Vec<PathBuf> = left.iter().flat_map(|n| n.pictures.clone()).collect();
             let carried_notes = left.iter().map(rebuild::notes::Carried::from).collect();
-            if open.as_ref() == Some(&root) {
+            // Notes belong to the finished run's original project, even if another project
+            // has since been created and opened at the same path.
+            let pending_workspace = if left.is_empty() {
+                None
+            } else {
+                match self.runs.get(&root).map(RebuildRun::workspace).transpose() {
+                    Ok(Some(ws)) => Some(ws),
+                    Ok(None) => continue,
+                    Err(error) => {
+                        self.toast(error.message, true);
+                        continue;
+                    }
+                }
+            };
+            if open.as_ref().is_some_and(|ws| ws.root == root && project_matches(project.as_ref(), ws))
+                && pending_workspace.as_ref().is_none_or(|pending| self.workspace.as_ref().is_some_and(|shown| same_project(shown, pending)))
+            {
                 if let Some(ws) = self.workspace.as_mut() {
                     let _ = ws.reload();
                 }
@@ -632,12 +825,15 @@ impl CraftApp {
                             read.retained_items = read.retained_items.min(self.state.feed.len());
                         }
                     }
-                    self.state.feed.push(FeedItem::User(UserItem::new(shown.clone(), pictures.clone())));
-                    self.resume_with_notes(Some(message), Some(shown), pictures, carried_notes);
+                    let item = FeedItem::User(UserItem::new(shown.clone(), pictures.clone()));
+                    let handoff_row = self.state.feed.len();
+                    self.state.feed.push(item.clone());
+                    if !self.resume_with_notes(Some(message), Some(shown), pictures, carried_notes) && self.state.feed.get(handoff_row) == Some(&item) {
+                        self.state.feed.remove(handoff_row);
+                    }
                 }
-            } else if !left.is_empty() {
+            } else if let Some(ws) = pending_workspace {
                 // Another project's notes start its next run in the background.
-                let Ok(ws) = Workspace::open(&root) else { continue };
                 let Some(backend) = self.builder_backend(ws.manifest.builder.as_deref()) else { continue };
                 let opts = RunOptions { carried_notes, ..self.run_options(Some(backend), Some(message), Some(shown), pictures) };
                 if let Err(e) = self.launch(ws, opts) {
@@ -671,7 +867,10 @@ impl CraftApp {
         if self.state.screen == Screen::Project
             && let Some(ws) = self.workspace.clone()
         {
-            self.check_pictures(files, PictureTarget::Project(ws.root));
+            match ws.identity() {
+                Ok(identity) => self.check_pictures(files, PictureTarget::Project(identity.clone())),
+                Err(error) => self.toast(error.message, true),
+            }
             return;
         }
         self.check_pictures(files, PictureTarget::Make);
@@ -680,7 +879,19 @@ impl CraftApp {
     /// Read picture sizes off the UI thread, then apply the result on it.
     fn check_pictures(&mut self, files: Vec<PathBuf>, target: PictureTarget) {
         match &target {
-            PictureTarget::Attach(Some(root)) => *self.pending_attach_checks.entry(root.clone()).or_default() += 1,
+            PictureTarget::Attach(Some(identity)) => {
+                if let Some(ws) = &self.workspace
+                    && ws.identity().is_ok_and(|project| project == identity)
+                {
+                    self.project_draft_roots.insert(identity.root().to_path_buf(), (identity.clone(), ws.root.clone()));
+                }
+                let (project, left) = self.pending_attach_checks.entry(identity.root().to_path_buf()).or_insert_with(|| (identity.clone(), 0));
+                if &*project != identity {
+                    *project = identity.clone();
+                    *left = 0;
+                }
+                *left += 1;
+            }
             PictureTarget::Attach(None) => {}
             PictureTarget::Make => self.pending_make_checks += 1,
             PictureTarget::Project(_) => {}
@@ -705,8 +916,12 @@ impl CraftApp {
 
     /// Keep checked pictures with a project the person switched away from, so their saved Send
     /// can use them when they come back.
-    fn keep_attachments(&mut self, root: &Path, files: Vec<PathBuf>) {
-        let saved = self.state.unsent.entry(root.to_path_buf()).or_default();
+    fn keep_attachments(&mut self, identity: &ProjectIdentity, files: Vec<PathBuf>) {
+        let Some((project, root)) = self.project_draft_roots.get(identity.root()) else { return };
+        if project != identity {
+            return;
+        }
+        let saved = self.state.unsent.entry(root.clone()).or_default();
         for f in files {
             if !saved.1.contains(&f) {
                 saved.1.push(f);
@@ -742,12 +957,21 @@ impl CraftApp {
             return;
         }
         match &target {
-            PictureTarget::Attach(root) => {
-                let showing = root.as_ref().is_none_or(|r| self.workspace.as_ref().is_some_and(|w| &w.root == r));
+            PictureTarget::Attach(project) => {
+                if let Some(identity) = project
+                    && let Err(error) = identity.check_read(identity.root())
+                {
+                    self.picture_check_finished(&target, true);
+                    return self.toast(error.message, true);
+                }
+                let showing = project.as_ref().map_or_else(
+                    || self.workspace.is_none(),
+                    |identity| self.workspace.as_ref().is_some_and(|ws| ws.identity().is_ok_and(|current| current == identity)),
+                );
                 if showing {
                     self.attach_checked(files);
-                } else if let Some(root) = root {
-                    self.keep_attachments(root, files);
+                } else if let Some(identity) = project {
+                    self.keep_attachments(identity, files);
                 }
             }
             PictureTarget::Make => {
@@ -760,9 +984,9 @@ impl CraftApp {
                 }
                 self.add_pictures_checked(files);
             }
-            PictureTarget::Project(root) => {
+            PictureTarget::Project(identity) => {
                 let showing = self.state.screen == Screen::Project;
-                let ws = self.workspace.clone().filter(|w| &w.root == root);
+                let ws = self.workspace.clone().filter(|ws| ws.identity().is_ok_and(|current| current == identity));
                 if let Some(ws) = ws.filter(|_| showing) {
                     self.jobs.spawn(tr("Add pictures"), false, move |_| Ok(Done::PicturesAdded(ws.add_references(&files).map_err(|e| e.message))));
                 } else {
@@ -776,19 +1000,21 @@ impl CraftApp {
     /// One worker check finished: clear its wait, then send or start if that was the last check for
     /// the destination the person is waiting on.
     fn picture_check_finished(&mut self, target: &PictureTarget, refused: bool) {
-        if let PictureTarget::Attach(Some(root)) = target {
-            if let Some(left) = self.pending_attach_checks.get_mut(root) {
+        if let PictureTarget::Attach(Some(identity)) = target {
+            let root = identity.root();
+            if let Some((project, left)) = self.pending_attach_checks.get_mut(root)
+                && &*project == identity
+            {
                 *left = left.saturating_sub(1);
                 if *left == 0 {
                     self.pending_attach_checks.remove(root);
                 }
             }
-            if refused {
+            let waiting = self.send_after_checks.get(root).is_some_and(|project| project == identity);
+            let checking = self.pending_attach_checks.get(root).is_some_and(|(project, left)| project == identity && *left > 0);
+            if refused && waiting {
                 self.send_after_checks.remove(root);
-            } else if !self.pending_attach_checks.contains_key(root)
-                && self.send_after_checks.contains(root)
-                && self.workspace.as_ref().is_some_and(|w| &w.root == root)
-            {
+            } else if !refused && !checking && waiting && self.workspace.as_ref().is_some_and(|ws| ws.identity().is_ok_and(|current| current == identity)) {
                 self.send_after_checks.remove(root);
                 self.send_message();
             }
@@ -2481,7 +2707,7 @@ fn questions_controls(app: &mut CraftApp, ui: &mut Ui, now: craft_anything_engin
 /// meanwhile (the message then goes once the picture is in, with it).
 pub struct PendingPaste {
     pub job: u64,
-    pub root: PathBuf,
+    pub project: ProjectIdentity,
     pub send: bool,
     /// The pasted picture was actually attached (false when it was refused, e.g. over 20 MB).
     pub attached: bool,
@@ -2489,10 +2715,16 @@ pub struct PendingPaste {
 
 /// Where pictures that passed the worker check go.
 pub enum PictureTarget {
-    /// `Some(root)`: only attach while that project is still open.
-    Attach(Option<PathBuf>),
+    /// `Some(identity)`: only attach to that project's original incarnation.
+    Attach(Option<ProjectIdentity>),
     Make,
-    Project(PathBuf),
+    Project(ProjectIdentity),
+}
+
+pub(crate) struct FailedMessage {
+    project: ProjectIdentity,
+    text: String,
+    attachments: Vec<PathBuf>,
 }
 
 /// The first picture over 20 MB (or, with `videos`, video over 100 MB), by display name. Reads
@@ -2517,8 +2749,10 @@ impl CraftApp {
     /// runs on a worker.
     pub fn attach(&mut self, files: Vec<PathBuf>) {
         if !files.is_empty() {
-            let root = self.workspace.as_ref().map(|w| w.root.clone());
-            self.check_pictures(files, PictureTarget::Attach(root));
+            match self.workspace.as_ref().map(|ws| ws.identity().cloned()).transpose() {
+                Ok(project) => self.check_pictures(files, PictureTarget::Attach(project)),
+                Err(error) => self.toast(error.message, true),
+            }
         }
     }
 
@@ -2547,7 +2781,10 @@ impl CraftApp {
         // Where it goes is decided now: another project may be open by the time it's read.
         let project = if attach {
             match &self.workspace {
-                Some(ws) => Some(ws.root.clone()),
+                Some(ws) => match ws.identity() {
+                    Ok(identity) => Some(identity.clone()),
+                    Err(error) => return self.toast(error.message, true),
+                },
                 None => return,
             }
         } else {
@@ -2557,9 +2794,10 @@ impl CraftApp {
         let mut keep: Vec<PathBuf> = self.state.project_attachments.iter().chain(&self.state.make.pictures).cloned().collect();
         keep.extend(self.state.unsent.values().flat_map(|(_, files)| files.iter().cloned()));
         keep.extend(self.drafts.values().flat_map(|d| d.attachments.iter().cloned()));
+        keep.extend(self.failed_messages.iter().flat_map(|message| message.attachments.iter().cloned()));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let root = project.clone();
+            let pending = project.clone();
             let job = self.jobs.spawn(tr("Paste pictures"), false, move |_| {
                 let files = crate::paste::read_pictures(&craft_anything_engine::workspace::pasted_dir(), &keep)?;
                 if files.is_empty() {
@@ -2569,8 +2807,8 @@ impl CraftApp {
                 Ok(Done::Pasted { project, files, refused })
             });
             // A message sent before the picture is in waits for it (`send_message`).
-            if let Some(root) = root {
-                self.pending_paste = Some(PendingPaste { job, root, send: false, attached: false });
+            if let Some(project) = pending {
+                self.pending_paste = Some(PendingPaste { job, project, send: false, attached: false });
             }
         }
     }
@@ -2585,17 +2823,26 @@ impl CraftApp {
     /// typed stays in the box to send again.
     pub(crate) fn paste_done(&mut self, job: u64, ok: bool) {
         let Some(p) = self.pending_paste.take_if(|p| p.job == job) else { return };
-        if p.send && ok && p.attached && self.state.screen == Screen::Project && self.workspace.as_ref().is_some_and(|w| w.root == p.root) {
+        if p.send
+            && ok
+            && p.attached
+            && self.state.screen == Screen::Project
+            && self.workspace.as_ref().is_some_and(|ws| ws.identity().is_ok_and(|identity| identity == &p.project))
+        {
             self.send_message();
         }
     }
 
     /// Pasted pictures were read: attached to the project they were pasted in while its screen is
     /// still showing, or added to Make's pictures while Make is still showing.
-    pub(crate) fn pasted(&mut self, project: Option<PathBuf>, files: Vec<PathBuf>, refused: Option<String>) {
-        let showing = |root: &PathBuf| self.state.screen == Screen::Project && self.workspace.as_ref().is_some_and(|w| &w.root == root);
+    pub(crate) fn pasted(&mut self, project: Option<ProjectIdentity>, files: Vec<PathBuf>, refused: Option<String>) {
+        let showing = |project: &ProjectIdentity| {
+            self.state.screen == Screen::Project
+                && self.workspace.as_ref().is_some_and(|ws| ws.identity().is_ok_and(|identity| identity == project))
+                && project.check_read(project.root()).is_ok()
+        };
         match project {
-            Some(root) if showing(&root) => {
+            Some(project) if showing(&project) => {
                 let attached = match refused {
                     Some(name) => {
                         self.show_picture_refused(&name);
@@ -2630,12 +2877,19 @@ impl CraftApp {
             return self.toast(tr("This project is waiting its turn. Send your message once it starts."), true);
         }
         // Attached pictures are still being checked: send this project's text once they finish.
-        if self.pending_attach_checks.get(&ws.root).is_some_and(|left| *left > 0) {
-            self.send_after_checks.insert(ws.root.clone());
+        let identity = match ws.identity() {
+            Ok(identity) => identity,
+            Err(error) => return self.toast(error.message, true),
+        };
+        if let Some((project, left)) = self.pending_attach_checks.get(identity.root())
+            && *left > 0
+            && identity == project
+        {
+            self.send_after_checks.insert(identity.root().to_path_buf(), identity.clone());
             return;
         }
         // A picture still being pasted goes with the message: it's sent once the picture is in.
-        if self.pasting().is_some_and(|p| p.root == ws.root) {
+        if self.pasting().is_some_and(|p| ws.identity().is_ok_and(|identity| identity == &p.project)) {
             if let Some(p) = self.pending_paste.as_mut() {
                 p.send = true;
             }
@@ -2644,40 +2898,89 @@ impl CraftApp {
         self.state.project_input.clear();
         let attachments = std::mem::take(&mut self.state.project_attachments);
         if attachments.is_empty() {
-            return self.deliver(ws.root, text, attachments, Ok(Vec::new()));
+            self.deliver(ws, text, attachments, Ok(Vec::new()));
+        } else {
+            // Pictures are copied into the project on a worker, then the message goes.
+            self.jobs.spawn(tr("Attach pictures"), false, move |_| {
+                let files = ws.add_attachments(&attachments).map_err(|e| e.message);
+                Ok(Done::Attached { ws: Box::new(ws), text, attachments, files })
+            });
         }
-        // Pictures are copied into the project on a worker, then the message goes.
-        self.jobs.spawn(tr("Attach pictures"), false, move |_| {
-            let files = ws.add_attachments(&attachments).map_err(|e| e.message);
-            Ok(Done::Attached { root: ws.root, text, attachments, files })
-        });
+        self.restore_failed_message();
+    }
+
+    fn keep_failed_message(&mut self, ws: &Workspace, text: String, attachments: Vec<PathBuf>) {
+        if let Ok(project) = ws.identity() {
+            self.failed_messages.push(FailedMessage { project: project.clone(), text, attachments });
+            self.restore_failed_message();
+        }
+    }
+
+    /// The person can finish a newer draft first; a failed send returns only to its own empty
+    /// prompt box, either after that Send or when the original project is opened again.
+    fn restore_failed_message(&mut self) {
+        if !self.state.project_input.trim().is_empty() || !self.state.project_attachments.is_empty() {
+            return;
+        }
+        let Some(ws) = &self.workspace else { return };
+        let Some(index) = self.failed_messages.iter().position(|message| ws.identity().is_ok_and(|identity| identity == &message.project)) else {
+            return;
+        };
+        let message = self.failed_messages.remove(index);
+        self.state.project_input = message.text;
+        self.state.project_attachments = message.attachments;
     }
 
     /// Send a message once its pictures are in the project (`files`: their copies there); if they
     /// couldn't be copied, it goes back in the box.
-    pub(crate) fn deliver(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>) {
-        let Some(ws) = self.workspace.clone().filter(|w| w.root == root) else {
+    pub(crate) fn deliver(&mut self, ws: Workspace, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>) {
+        self.deliver_observing(ws, text, attachments, files, |_| {});
+    }
+
+    fn deliver_observing(
+        &mut self,
+        mut ws: Workspace,
+        text: String,
+        attachments: Vec<PathBuf>,
+        files: Result<Vec<PathBuf>, String>,
+        before_resume: impl FnOnce(&mut Self),
+    ) {
+        if !self.workspace.as_ref().is_some_and(|shown| same_project(shown, &ws)) {
+            self.keep_failed_message(&ws, text, attachments);
             return self.toast(tr("Your message wasn't sent: another project was opened while its pictures were copied."), true);
-        };
+        }
+        if let Err(error) = ws.reload() {
+            self.keep_failed_message(&ws, text, attachments);
+            return self.toast(error.message, true);
+        }
         let files = match files {
             Ok(f) => f,
             Err(e) => {
-                self.state.project_input = text;
-                self.state.project_attachments = attachments;
+                self.keep_failed_message(&ws, text, attachments);
                 return self.toast(format!("{} {}", tr("Couldn't attach the pictures:"), e), true);
             }
         };
         let message = craft_anything_engine::workspace::with_attachments(&text, &files, &ws.root);
         let shown = [text.clone(), prompt_box::attached_line(&files)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         match self.open_run() {
-            Some(run) if run.is_running() => {
+            Some(run) if run.is_running() && run.workspace().is_ok_and(|running| same_project(&running, &ws)) => {
                 // It joins the feed when the builder reads it; until then it can be taken back.
                 let id = run.add_note(message, shown, files.clone());
                 self.drafts.insert(id, Draft { root: ws.root.clone(), text, attachments });
             }
             _ => {
-                self.state.feed.push(FeedItem::User(UserItem::new(shown.clone(), files.clone())));
-                self.resume(Some(message), Some(shown), files);
+                let item = FeedItem::User(UserItem::new(shown.clone(), files.clone()));
+                let row = self.state.feed.len();
+                self.state.feed.push(item.clone());
+                before_resume(self);
+                if !self.resume(Some(message), Some(shown), files) {
+                    // Only this attempt's optimistic row is withdrawn. Equal historical
+                    // messages, the start error and anything typed meanwhile remain intact.
+                    if self.state.feed.get(row) == Some(&item) {
+                        self.state.feed.remove(row);
+                    }
+                    self.keep_failed_message(&ws, text, attachments);
+                }
             }
         }
     }
@@ -2696,16 +2999,28 @@ impl CraftApp {
 
     /// Start another run on the open project: with a message (already shown in the app's feed;
     /// `shown` puts it in the saved one, with `pictures`), or none to try again.
-    fn resume(&mut self, message: Option<String>, shown: Option<String>, pictures: Vec<PathBuf>) {
-        self.resume_with_notes(message, shown, pictures, Vec::new());
+    fn resume(&mut self, message: Option<String>, shown: Option<String>, pictures: Vec<PathBuf>) -> bool {
+        self.resume_with_notes(message, shown, pictures, Vec::new())
     }
 
-    fn resume_with_notes(&mut self, message: Option<String>, shown: Option<String>, pictures: Vec<PathBuf>, carried_notes: Vec<rebuild::notes::Carried>) {
-        let Some(ws) = self.workspace.clone() else { return };
-        let ws = Workspace::open(&ws.root).unwrap_or(ws);
-        let Some(backend) = self.builder_backend(ws.manifest.builder.as_deref()) else { return self.need_builder(false) };
+    fn resume_with_notes(
+        &mut self,
+        message: Option<String>,
+        shown: Option<String>,
+        pictures: Vec<PathBuf>,
+        carried_notes: Vec<rebuild::notes::Carried>,
+    ) -> bool {
+        let Some(mut ws) = self.workspace.clone() else { return false };
+        if let Err(error) = ws.reload() {
+            self.state.feed.push(FeedItem::Error { message: error.message, remediation: error.remediation, log: None });
+            return false;
+        }
+        let Some(backend) = self.builder_backend(ws.manifest.builder.as_deref()) else {
+            self.need_builder(false);
+            return false;
+        };
         let opts = RunOptions { carried_notes, ..self.run_options(Some(backend), message, shown, pictures) };
-        self.start_run_with(ws, opts);
+        self.start_run_with(ws, opts)
     }
 }
 
@@ -2713,6 +3028,28 @@ impl CraftApp {
 mod tests {
     use super::*;
     use craft_anything_ai::AgentEvent;
+
+    #[derive(Default)]
+    struct DraftStorage(std::collections::BTreeMap<String, String>);
+
+    impl eframe::Storage for DraftStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.into(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    fn save_draft_preferences(app: &mut CraftApp) -> DraftStorage {
+        let mut storage = DraftStorage::default();
+        eframe::App::save(app, &mut storage);
+        storage
+    }
 
     fn settle_conversation(app: &mut CraftApp) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2756,6 +3093,580 @@ mod tests {
         app.settings.build.parallel = 1;
         app.runs = rebuild::RunSet::new(1).with_starter(runs.starter());
         app
+    }
+
+    #[test]
+    fn a_stale_open_project_cannot_resume_its_request_in_a_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(directory.path(), "Old", "Old project", TargetRef::None, None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(old.clone());
+        settle_conversation(&mut app);
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(directory.path(), "Current", "New project", TargetRef::None, None).unwrap();
+        let manifest = std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+        app.continue_build();
+        app.resume_with_notes(Some("The old follow-up".into()), Some("Old words".into()), vec![], vec![]);
+        assert!(runs.started().is_empty(), "neither Continue nor a follow-up may adopt the replacement project");
+        assert_eq!(app.workspace.as_ref().unwrap().manifest.generation, old.manifest.generation);
+        assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { message, .. } if message.contains("deleted, replaced"))));
+        assert_eq!(std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
+    }
+
+    #[test]
+    fn a_replacement_never_displays_or_controls_the_previous_projects_live_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(directory.path(), "Old", "Original project", TargetRef::None, None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.runs.start(&app.hub, old.clone(), RunOptions::default()).unwrap();
+        let inbox = Inbox::for_project(&old, old.inbox_dir());
+        for kind in [RequestKind::Question, RequestKind::Approval] {
+            inbox.post(kind, "Old request", "", Vec::new(), true, None).unwrap();
+        }
+        let requests = inbox.pending();
+        for request in &requests {
+            runs.send(&old.root, RunEvent::Ask(request.clone()));
+        }
+        runs.send(&old.root, RunEvent::Agent(AgentEvent::TextDelta { text: "Old live conversation".into() }));
+        app.open_workspace(old.clone());
+        settle_conversation(&mut app);
+        assert!(app.open_run().is_some() && app.running(), "the original generation retains its live run");
+        assert_eq!(app.state.feed.iter().filter(|item| matches!(item, FeedItem::Ask { .. })).count(), requests.len());
+        assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::Agent { text, .. } if text == "Old live conversation")));
+
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(directory.path(), "Current", "Replacement's own words", TargetRef::None, None).unwrap();
+        app.open_workspace(replacement.clone());
+        assert!(app.open_run().is_none() && !app.running(), "the replacement cannot address the retained old run");
+        assert!(!app.state.feed.iter().any(|item| matches!(item, FeedItem::Ask { .. })), "old cards disappear before the replacement's read completes");
+        settle_conversation(&mut app);
+        runs.send(&old.root, RunEvent::Agent(AgentEvent::TextDelta { text: "A late old update".into() }));
+        for request in requests {
+            runs.send(&old.root, RunEvent::Ask(request));
+        }
+        app.poll_run();
+        assert!(same_project(app.workspace.as_ref().unwrap(), &replacement));
+        assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Replacement's own words")));
+        assert!(!app.state.feed.iter().any(|item| matches!(item, FeedItem::Ask { .. } | FeedItem::Agent { .. })), "old snapshots and later events stay out");
+        assert!(!app.asking.contains(&replacement.root), "an old question does not mark the replacement as needing an answer");
+        app.runs.stop_all();
+    }
+
+    #[test]
+    fn a_replacement_does_not_display_or_cancel_an_older_queued_request() {
+        for previous_run in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let old = Workspace::create(directory.path(), "Alpha", "Original project", TargetRef::None).unwrap();
+            let other = Workspace::create(directory.path(), "Other", "Another project", TargetRef::None).unwrap();
+            let runs = rebuild::StandIns::new();
+            let mut app = app_with_runs(&runs);
+            if previous_run {
+                app.runs.start(&app.hub, old.clone(), RunOptions::default()).unwrap();
+                runs.finish(&old.root);
+                app.poll_run();
+            }
+            app.runs.start(&app.hub, other.clone(), RunOptions::default()).unwrap();
+            app.open_workspace(old.clone());
+            settle_conversation(&mut app);
+            app.follow_up(Some("Only the original queued request".into()));
+            settle_conversation(&mut app);
+            assert_eq!(app.queue_position(), Some(1));
+            assert!(app.running(), "the original generation still shows its queued build");
+            assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Only the original queued request")));
+
+            old.clone().delete().unwrap();
+            let replacement = Workspace::create_at(&old.root, "Current", "Replacement's own words", TargetRef::None, None).unwrap();
+            app.open_workspace(replacement.clone());
+            settle_conversation(&mut app);
+            assert_eq!(app.queue_position(), None);
+            assert!(!app.running(), "a replacement has no build to pause");
+            assert!(!app.state.feed.iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Only the original queued request")));
+            app.pause();
+            assert_eq!(app.runs.position(&old.root), Some(1), "pausing the replacement cannot remove the original's queue entry");
+            let manifest = std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+            runs.finish(&other.root);
+            app.poll_run();
+            assert!(
+                !app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { .. } | FeedItem::Paused)),
+                "the original's queued-start failure is not projected into the replacement"
+            );
+            app.read_conversation(&replacement);
+            settle_conversation(&mut app);
+            assert_eq!(app.runs.position(&old.root), None, "the stale queued start is refused when its slot becomes available");
+            assert!(!app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { .. } | FeedItem::Paused)));
+            assert!(!app.state.feed.iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Only the original queued request")));
+            assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Replacement's own words")));
+            assert_eq!(std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
+        }
+    }
+
+    #[test]
+    fn a_finished_old_run_cannot_cancel_a_replacements_queued_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create(directory.path(), "Alpha", "Original project", TargetRef::None).unwrap();
+        let other = Workspace::create(directory.path(), "Other", "Another project", TargetRef::None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.runs.start(&app.hub, old.clone(), RunOptions::default()).unwrap();
+        app.open_workspace(old.clone());
+        settle_conversation(&mut app);
+        runs.finish(&old.root);
+        app.poll_run();
+        app.runs.start(&app.hub, other, RunOptions::default()).unwrap();
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(&old.root, "Current", "Replacement project", TargetRef::None, None).unwrap();
+        app.runs.start(&app.hub, replacement.clone(), RunOptions::default()).unwrap();
+        assert!(app.open_run().is_some_and(|run| !run.is_running()), "the open window still has the original finished run");
+        assert_eq!(app.queue_position(), None);
+        app.pause();
+        assert_eq!(app.runs.position(&old.root), Some(1), "the original's finished run cannot cancel a replacement's queued build");
+        app.open_workspace(replacement);
+        assert_eq!(app.queue_position(), Some(1), "the replacement can control its own queued build");
+        app.pause();
+        assert_eq!(app.runs.position(&old.root), None);
+        app.runs.stop_all();
+    }
+
+    #[test]
+    fn a_failed_queued_start_does_not_collect_another_generations_notes() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create(directory.path(), "Alpha", "Original project", TargetRef::None).unwrap();
+        let other = Workspace::create(directory.path(), "Other", "Another project", TargetRef::None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.runs.start(&app.hub, old.clone(), RunOptions::default()).unwrap();
+        app.runs.get(&old.root).unwrap().add_note("Original pending note".into(), "Original pending note".into(), Vec::new());
+        runs.finish(&old.root);
+        // Its real completion is already handled; only the later queued-start failure
+        // will arrive at the UI. The finished run and its notes remain available.
+        assert!(app.runs.get_mut(&old.root).unwrap().poll().iter().any(|event| matches!(event, RunEvent::Finished { .. })));
+        old.clone().delete().unwrap();
+        let queued = Workspace::create_at(&old.root, "Queued", "Second project", TargetRef::None, None).unwrap();
+        app.runs.start(&app.hub, other.clone(), RunOptions::default()).unwrap();
+        app.open_workspace(queued.clone());
+        settle_conversation(&mut app);
+        app.follow_up(Some("Second project's queued request".into()));
+        settle_conversation(&mut app);
+        queued.clone().delete().unwrap();
+        let current = Workspace::create_at(&old.root, "Current", "Third project", TargetRef::None, None).unwrap();
+        app.open_workspace(current.clone());
+        settle_conversation(&mut app);
+        app.state.toasts.clear();
+        runs.finish(&other.root);
+        app.poll_run();
+        assert_eq!(app.runs.get(&old.root).unwrap().waiting().len(), 1, "a synthetic failure does not take another generation's notes");
+        assert!(!app.state.toasts.iter().any(|(_, error)| *error), "a queued failure does not attempt the retained old run's stale handoff");
+        assert_eq!(runs.started(), [old.root, other.root], "neither stale request starts a new run");
+        assert!(same_project(app.workspace.as_ref().unwrap(), &current));
+        assert!(!app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { .. } | FeedItem::Paused)));
+    }
+
+    #[test]
+    fn a_failed_start_after_delivery_validation_retains_the_original_request_and_attachments() {
+        for (reload_fails, launch_fails) in [(false, false), (true, false), (false, true)] {
+            for newer_draft in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let ws = Workspace::create_at(&directory.path().join("project"), "Original", "Keep this project", TargetRef::None, None).unwrap();
+                let picture = directory.path().join("original.png");
+                std::fs::write(&picture, b"\x89PNG\r\n\x1a\n").unwrap();
+                let files = ws.add_attachments(std::slice::from_ref(&picture)).unwrap();
+                let runs = if launch_fails { rebuild::StandIns::new().failing("Original") } else { rebuild::StandIns::new() };
+                let mut app = app_with_runs(&runs);
+                app.open_workspace(ws.clone());
+                settle_conversation(&mut app);
+                if newer_draft {
+                    app.state.project_input = "Newer draft".into();
+                }
+                app.deliver_observing(ws.clone(), "Please keep this request".into(), vec![picture.clone()], Ok(files), |_| {
+                    if reload_fails {
+                        // The attachment completion's reload succeeded; only the second,
+                        // immediately-before-start read sees the changed manifest.
+                        std::fs::write(ws.root.join(craft_anything_engine::workspace::MANIFEST), b"{").unwrap();
+                    }
+                });
+                if reload_fails || launch_fails {
+                    assert!(runs.started().is_empty());
+                    if newer_draft {
+                        assert_eq!(app.state.project_input, "Newer draft", "the failure does not overwrite later typing");
+                        assert!(app.state.project_attachments.is_empty());
+                        assert_eq!(app.failed_messages.len(), 1);
+                        app.state.project_input.clear();
+                        app.restore_failed_message();
+                    }
+                    assert_eq!(app.state.project_input, "Please keep this request");
+                    assert_eq!(app.state.project_attachments, [picture]);
+                    assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { .. })));
+                } else {
+                    assert_eq!(runs.started(), std::slice::from_ref(&ws.root));
+                    assert_eq!(app.state.project_input, if newer_draft { "Newer draft" } else { "" }, "an accepted start does not restore its request");
+                    assert!(app.state.project_attachments.is_empty());
+                }
+                assert!(app.failed_messages.is_empty(), "a failed request is restored once; a successful request is never retained");
+                app.runs.stop_all();
+            }
+        }
+    }
+
+    #[test]
+    fn retrying_a_refused_message_replaces_only_its_optimistic_feed_row() {
+        for with_picture_and_newer_draft in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let text = "Repeat these words";
+            let picture = directory.path().join("original.png");
+            std::fs::write(&picture, b"\x89PNG\r\n\x1a\n").unwrap();
+            let attachments = if with_picture_and_newer_draft { vec![picture.clone()] } else { Vec::new() };
+            let shown = [text.to_string(), prompt_box::attached_line(&attachments)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+            let ws = Workspace::create(directory.path(), "Notes", &shown, TargetRef::None).unwrap();
+            let files = ws.add_attachments(&attachments).unwrap();
+            let runs = rebuild::StandIns::new();
+            let mut app = app_with_runs(&runs);
+            let mut starter = runs.starter();
+            let mut first = true;
+            app.runs = rebuild::RunSet::new(1).with_starter(Box::new(move |hub, ws, opts| {
+                if first {
+                    first = false;
+                    return Err(craft_anything_engine::evidence::ToolError::invalid("Start refused.").with_remediation("Retry after setup."));
+                }
+                starter(hub, ws, opts)
+            }));
+            app.open_workspace(ws.clone());
+            settle_conversation(&mut app);
+            assert!(app.conversation_jobs.reading.is_none(), "a later read cannot hide a duplicate row in this regression");
+            app.deliver_observing(ws.clone(), text.into(), attachments.clone(), Ok(files), |app| {
+                if with_picture_and_newer_draft {
+                    app.state.project_input = "Newer draft".into();
+                    app.state.project_attachments = vec![directory.path().join("newer.png")];
+                }
+            });
+            let count = |app: &CraftApp| app.state.feed.iter().filter(|item| matches!(item, FeedItem::User(user) if user.text() == shown)).count();
+            assert_eq!(count(&app), 1, "the rejected optimistic row is withdrawn, but the equal historical request stays");
+            assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { message, remediation, .. }
+                if message == "Start refused." && remediation.as_deref() == Some("Retry after setup."))));
+            assert!(runs.started().is_empty());
+            if with_picture_and_newer_draft {
+                assert_eq!(app.state.project_input, "Newer draft");
+                assert_eq!(app.state.project_attachments, [directory.path().join("newer.png")]);
+                assert_eq!(app.failed_messages.len(), 1, "the original request waits without replacing later typing");
+                // The person clears the newer draft before retrying the saved failed request.
+                app.state.project_input.clear();
+                app.state.project_attachments.clear();
+                app.restore_failed_message();
+            }
+            assert_eq!(app.state.project_input, text);
+            assert_eq!(app.state.project_attachments, attachments);
+            let job = app.jobs.next_id();
+            app.send_message();
+            if with_picture_and_newer_draft {
+                let copied = wait_for_job(&mut app, job);
+                app.handle_done(copied);
+            }
+            assert_eq!(runs.started(), std::slice::from_ref(&ws.root));
+            assert_eq!(count(&app), 2, "the historical request and the accepted retry each appear once");
+            assert!(
+                app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { message, remediation, .. }
+                if message == "Start refused." && remediation.as_deref() == Some("Retry after setup."))),
+                "retry keeps the earlier error detail"
+            );
+            assert!(app.failed_messages.is_empty());
+            assert!(app.state.project_input.is_empty());
+            assert!(app.state.project_attachments.is_empty());
+            app.runs.stop_all();
+        }
+    }
+
+    #[test]
+    fn a_finished_runs_notes_cannot_start_in_an_opened_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(directory.path(), "Old", "Old project", TargetRef::None, None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(old.clone());
+        settle_conversation(&mut app);
+        app.runs.start(&app.hub, old.clone(), RunOptions::default()).unwrap();
+        app.runs.get(&old.root).unwrap().add_note("Old follow-up".into(), "Old words".into(), Vec::new());
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(directory.path(), "Current", "New project", TargetRef::None, None).unwrap();
+        app.open_workspace(replacement.clone());
+        let manifest = std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+        assert!(runs.finish(&old.root));
+        app.poll_run();
+        assert_eq!(runs.started(), [old.root], "a finished run's waiting notes must not start in the opened replacement");
+        assert!(same_project(app.workspace.as_ref().unwrap(), &replacement));
+        assert!(app.state.toasts.iter().any(|(message, error)| *error && message.contains("deleted, replaced")));
+        assert_eq!(app.runs.get(&replacement.root).unwrap().waiting().len(), 1, "the failed handoff retains the original request");
+        assert_eq!(std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
+    }
+
+    #[test]
+    fn a_newly_started_projects_inactive_draft_keeps_its_identity_across_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = Workspace::create(directory.path(), "New", "Initial request", TargetRef::None).unwrap();
+        let other = Workspace::create(directory.path(), "Other", "Another project", TargetRef::None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut first = app_with_runs(&runs);
+        first.created(project.clone(), "Initial request".into(), "Agent".into(), None, false, Vec::new());
+        assert_eq!(runs.started(), std::slice::from_ref(&project.root), "the new project entered its build without first being opened");
+        first.state.project_input = "An unsent change for the new project".into();
+        first.open_workspace(other);
+        let storage = save_draft_preferences(&mut first);
+        settle_conversation(&mut first);
+        drop(first);
+
+        let mut restarted = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        restarted.load_prefs(Some(&storage));
+        restarted.open_workspace(project);
+        assert_eq!(
+            restarted.state.project_input, "An unsent change for the new project",
+            "a newly started project's inactive draft must recover after restart"
+        );
+        settle_conversation(&mut restarted);
+    }
+
+    #[test]
+    fn a_persisted_draft_returns_to_its_original_project_but_not_a_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create(directory.path(), "Old", "Original project", TargetRef::None).unwrap();
+        let other = Workspace::create(directory.path(), "Other", "Another project", TargetRef::None).unwrap();
+        let new_app = || crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        let mut first = new_app();
+        first.open_workspace(other.clone());
+        first.state.project_input = "Other project's words".into();
+        first.open_workspace(old.clone());
+        first.state.project_input = "Original project's words".into();
+        let stored_identity = first.prefs().unsent_identities[&old.root].clone();
+        let storage = save_draft_preferences(&mut first);
+        settle_conversation(&mut first);
+        drop(first);
+
+        let mut same = new_app();
+        same.load_prefs(Some(&storage));
+        assert_eq!(same.state.project_input, "Original project's words", "the original project still recovers its draft after restart");
+        same.open_workspace(other.clone());
+        assert_eq!(same.state.project_input, "Other project's words", "a saved inactive project's draft also recovers");
+        same.open_workspace(Workspace::open(&old.root.join(".")).unwrap());
+        assert_eq!(same.state.project_input, "Original project's words", "an alias of the same identity keeps its draft");
+        settle_conversation(&mut same);
+        drop(same);
+
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(&old.root, "Replacement", "New project", TargetRef::None, None).unwrap();
+        let mut restarted = new_app();
+        restarted.load_prefs(Some(&storage));
+        assert!(same_project(restarted.workspace.as_ref().unwrap(), &replacement));
+        assert!(restarted.state.project_input.is_empty(), "a replacement must not inherit a persisted draft");
+        restarted.open_workspace(other);
+        restarted.open_workspace(replacement.clone());
+        assert!(restarted.state.project_input.is_empty(), "opening the replacement again cannot adopt the saved draft");
+        let retained = restarted.prefs();
+        assert_eq!(retained.unsent.get(&old.root).map(String::as_str), Some("Original project's words"), "the old draft is retained");
+        assert_eq!(retained.unsent_identities.get(&old.root), Some(&stored_identity), "a rejected draft keeps its original generation");
+
+        restarted.state.project_input = "Replacement's own words".into();
+        let replacement_storage = save_draft_preferences(&mut restarted);
+        let mut next = new_app();
+        next.load_prefs(Some(&replacement_storage));
+        assert_eq!(next.state.project_input, "Replacement's own words", "the replacement can save and recover its own new draft");
+    }
+
+    #[test]
+    fn unverified_drafts_remain_saved_without_adopting_the_project_after_restart() {
+        for legacy_project in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let template = Workspace::create(directory.path(), "Template", "Project", TargetRef::None).unwrap();
+            let project = if legacy_project {
+                let root = directory.path().join("legacy");
+                std::fs::create_dir(&root).unwrap();
+                let mut manifest = template.manifest.clone();
+                manifest.generation = None;
+                std::fs::write(root.join(craft_anything_engine::workspace::MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+                Workspace::open(&root).unwrap()
+            } else {
+                template
+            };
+            let other = Workspace::create(directory.path(), "Other", "Another project", TargetRef::None).unwrap();
+            let new_app = || crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+            let mut first = new_app();
+            first.open_workspace(project.clone());
+            first.state.project_input = "Unverified saved words".into();
+            first.open_workspace(other.clone());
+            first.open_workspace(project.clone());
+            assert_eq!(first.state.project_input, "Unverified saved words", "live legacy identities still retain same-session drafts");
+            let mut prefs = first.prefs();
+            if legacy_project {
+                assert!(!prefs.unsent_identities.contains_key(&project.root), "a legacy handle is not a durable generation");
+            }
+            // Preferences from older versions carried only paths and text.
+            prefs.unsent_identities.clear();
+            let mut storage = DraftStorage::default();
+            storage.0.insert(crate::PREFS_KEY.into(), serde_json::to_string(&prefs).unwrap());
+            let mut restarted = new_app();
+            restarted.load_prefs(Some(&storage));
+            assert!(restarted.state.project_input.is_empty(), "an unverified draft is not injected into the current project");
+            restarted.open_workspace(other);
+            restarted.open_workspace(project.clone());
+            assert!(restarted.state.project_input.is_empty(), "a later live open must not claim an unverified draft");
+            let retained = restarted.prefs();
+            assert_eq!(retained.unsent.get(&project.root).map(String::as_str), Some("Unverified saved words"));
+            assert!(!retained.unsent_identities.contains_key(&project.root), "the unverified draft is not relabelled with the current identity");
+            let saved_again = save_draft_preferences(&mut restarted);
+            let mut next = new_app();
+            next.load_prefs(Some(&saved_again));
+            assert!(next.state.project_input.is_empty());
+            assert_eq!(next.prefs().unsent.get(&project.root).map(String::as_str), Some("Unverified saved words"), "unverified text survives another save");
+        }
+    }
+
+    #[test]
+    fn an_attachment_job_cannot_deliver_to_an_opened_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(&directory.path().join("project"), "Old", "Old project", TargetRef::None, None).unwrap();
+        let picture = directory.path().join("picture.png");
+        std::fs::write(&picture, b"\x89PNG\r\n\x1a\n").unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(old.clone());
+        settle_conversation(&mut app);
+        app.state.project_input = "Old words and picture".into();
+        app.state.project_attachments = vec![picture];
+        let job = app.jobs.next_id();
+        app.send_message();
+        let copied = wait_for_job(&mut app, job);
+        assert!(matches!(&copied.result, Ok(Done::Attached { files: Ok(files), .. }) if files.len() == 1 && files[0].is_file()));
+        // The real copy succeeded; only its UI completion is delayed until the path is reused.
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(&old.root, "Current", "New project", TargetRef::None, None).unwrap();
+        app.open_workspace(replacement.clone());
+        app.state.project_input = "Current draft".into();
+        let manifest = std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap();
+        app.handle_done(copied);
+        assert!(runs.started().is_empty(), "the old attachment completion must not start a replacement's build");
+        assert!(same_project(app.workspace.as_ref().unwrap(), &replacement));
+        assert_eq!(app.state.project_input, "Current draft");
+        assert!(app.state.toasts.iter().any(|(message, error)| *error && message.contains("another project was opened")));
+        assert_eq!(std::fs::read(replacement.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap(), manifest);
+    }
+
+    #[test]
+    fn a_deferred_picture_check_cannot_send_or_finish_a_replacements_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = Workspace::create_at(&directory.path().join("project"), "Old", "Old project", TargetRef::None, None).unwrap();
+        let old_picture = directory.path().join("old.png");
+        let new_picture = directory.path().join("new.png");
+        std::fs::write(&old_picture, b"old picture").unwrap();
+        std::fs::write(&new_picture, b"new picture").unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(old.clone());
+        settle_conversation(&mut app);
+        let old_job = app.jobs.next_id();
+        app.attach(vec![old_picture]);
+        app.state.project_input = "Old deferred request".into();
+        app.send_message();
+        let old_checked = wait_for_job(&mut app, old_job);
+        old.clone().delete().unwrap();
+        let replacement = Workspace::create_at(&old.root, "Current", "New project", TargetRef::None, None).unwrap();
+        app.open_workspace(replacement.clone());
+        assert!(app.state.project_input.is_empty(), "a replacement does not inherit the old deferred draft");
+        app.state.project_input = "Current request".into();
+        let new_job = app.jobs.next_id();
+        app.attach(vec![new_picture]);
+        app.send_message();
+        let new_checked = wait_for_job(&mut app, new_job);
+        app.handle_done(old_checked);
+        assert!(runs.started().is_empty(), "the old completion cannot send the replacement's waiting request");
+        assert_eq!(app.state.project_input, "Current request", "the old completion must not consume the replacement's pending Send");
+        assert!(app.state.project_attachments.is_empty());
+        assert!(!replacement.root.join("attachments").exists(), "no old picture is copied into the replacement");
+        app.handle_done(new_checked);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while runs.started().is_empty() && std::time::Instant::now() < deadline {
+            app.take_finished_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(runs.started(), std::slice::from_ref(&replacement.root), "only the replacement's own check releases its Send");
+        assert_eq!(std::fs::read(replacement.root.join("attachments/picture-1.png")).unwrap(), b"new picture");
+    }
+
+    #[test]
+    fn checked_reference_pictures_and_pastes_cannot_reach_a_replacement() {
+        for pasted in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let old = Workspace::create_at(&directory.path().join("project"), "Old", "Old project", TargetRef::None, None).unwrap();
+            let identity = old.identity().unwrap().clone();
+            let picture = directory.path().join("picture.png");
+            std::fs::write(&picture, b"old picture").unwrap();
+            let runs = rebuild::StandIns::new();
+            let mut app = app_with_runs(&runs);
+            app.open_workspace(old.clone());
+            settle_conversation(&mut app);
+            let job = app.jobs.next_id();
+            if pasted {
+                let project = identity.clone();
+                app.jobs.spawn("Paste pictures", false, move |_| Ok(Done::Pasted { project: Some(project), files: vec![picture], refused: None }));
+                app.pending_paste = Some(PendingPaste { job, project: identity, send: true, attached: false });
+            } else {
+                app.check_pictures(vec![picture], PictureTarget::Project(identity));
+            }
+            let checked = wait_for_job(&mut app, job);
+            old.clone().delete().unwrap();
+            let replacement = Workspace::create_at(&old.root, "Current", "New project", TargetRef::None, None).unwrap();
+            app.open_workspace(replacement.clone());
+            app.state.project_input = "Current draft".into();
+            let next_job = app.jobs.next_id();
+            app.handle_done(checked);
+            assert_eq!(app.jobs.next_id(), next_job, "the old completion must not schedule a copy into the replacement");
+            assert!(runs.started().is_empty());
+            assert_eq!(app.state.project_input, "Current draft");
+            assert!(app.state.project_attachments.is_empty());
+            assert!(!replacement.root.join("reference").exists());
+            assert!(!replacement.root.join("attachments").exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_delivery_keeps_its_request_without_overwriting_a_newer_draft() {
+        for newer in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let ws = Workspace::create_at(&directory.path().join("project"), "Notes", "A notes app", TargetRef::None, None).unwrap();
+            let picture = directory.path().join("picture.png");
+            std::fs::write(&picture, b"old picture").unwrap();
+            let runs = rebuild::StandIns::new();
+            let mut app = app_with_runs(&runs);
+            app.open_workspace(ws.clone());
+            settle_conversation(&mut app);
+            app.state.project_input = "Please keep this request".into();
+            app.state.project_attachments = vec![picture.clone()];
+            let job = app.jobs.next_id();
+            app.send_message();
+            let copied = wait_for_job(&mut app, job);
+            assert!(matches!(&copied.result, Ok(Done::Attached { files: Ok(files), .. }) if files.len() == 1));
+            let manifest_path = ws.root.join(craft_anything_engine::workspace::MANIFEST);
+            let manifest = std::fs::read(&manifest_path).unwrap();
+            std::fs::write(&manifest_path, b"{ incomplete manifest").unwrap();
+            if newer {
+                app.state.project_input = "Newer draft".into();
+            }
+            app.handle_done(copied);
+            assert!(runs.started().is_empty());
+            if newer {
+                assert_eq!(app.state.project_input, "Newer draft", "failure never overwrites later typing");
+                assert!(app.state.project_attachments.is_empty());
+                std::fs::write(&manifest_path, &manifest).unwrap();
+                let other = Workspace::create_at(&directory.path().join("other"), "Other", "Another project", TargetRef::None, None).unwrap();
+                app.open_workspace(other);
+                assert!(app.state.project_input.is_empty(), "a failed request stays with its original project");
+                app.open_workspace(Workspace::open(&ws.root).unwrap());
+                assert_eq!(app.state.project_input, "Newer draft", "reopening the same identity also keeps its newer draft");
+                app.send_message();
+                assert_eq!(runs.started(), std::slice::from_ref(&ws.root), "only the newer request is sent");
+                assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Newer draft")));
+            }
+            assert_eq!(app.state.project_input, "Please keep this request", "the failed request remains available to retry");
+            assert_eq!(app.state.project_attachments, [picture]);
+            assert!(app.failed_messages.is_empty(), "recovery happens once");
+        }
     }
 
     #[test]
@@ -2930,7 +3841,7 @@ mod tests {
                 let files = if pictures { vec![a.root.join("reference.png")] } else { Vec::new() };
                 if pictures {
                     std::fs::write(&files[0], b"test picture").unwrap();
-                    app.deliver(a.root.clone(), "Repeat these words".into(), Vec::new(), Ok(files.clone()));
+                    app.deliver(a.clone(), "Repeat these words".into(), Vec::new(), Ok(files.clone()));
                 } else {
                     app.follow_up(Some("Repeat these words".into()));
                 }
@@ -3344,6 +4255,134 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rejected_note_handoff_keeps_memory_only_notes_for_retry() {
+        use craft_anything_platform::sync::Mutex;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for (opened, queued) in [(true, false), (false, false), (false, true)] {
+            for missing_builder in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let ws = Workspace::create(directory.path(), "Notes", "Make notes", TargetRef::None).unwrap();
+                let runs = rebuild::StandIns::new();
+                let mut app = app_with_runs(&runs);
+                let mut starter = runs.starter();
+                let rejected = Arc::new(AtomicBool::new(true));
+                let reject = rejected.clone();
+                let seen = Arc::new(Mutex::new(Vec::<RunOptions>::new()));
+                let requests = seen.clone();
+                let root = ws.root.clone();
+                app.runs = rebuild::RunSet::new(1).with_starter(Box::new(move |hub, ws, opts| {
+                    if ws.root == root && opts.message.is_some() && reject.load(Ordering::SeqCst) {
+                        return Err(craft_anything_engine::evidence::ToolError::invalid("Follow-up refused."));
+                    }
+                    if ws.root == root {
+                        requests.lock().unwrap().push(opts.clone());
+                    }
+                    starter(hub, ws, opts)
+                }));
+                if opened {
+                    app.open_workspace(ws.clone());
+                    settle_conversation(&mut app);
+                    app.state.project_input = "A newer unsent draft".into();
+                }
+                app.runs.start(&app.hub, ws.clone(), RunOptions::default()).unwrap();
+                let notes_dir = rebuild::notes::notes_dir(&ws.inbox_dir());
+                std::fs::write(&notes_dir, b"cannot create a handover directory here").unwrap();
+                let run = app.runs.get(&ws.root).unwrap();
+                let before = run.started();
+                for (text, shown, picture) in [("First exact request", "First words", "first.png"), ("Second exact request", "Second words", "second.png")] {
+                    let pictures = vec![ws.root.join(picture)];
+                    let id = run.add_note(text.into(), shown.into(), pictures.clone());
+                    app.drafts.insert(id, Draft { root: ws.root.clone(), text: shown.into(), attachments: pictures });
+                }
+                let expected: Vec<_> = run.waiting().iter().map(rebuild::notes::Carried::from).collect();
+                std::fs::remove_file(&notes_dir).unwrap();
+                std::fs::create_dir(&notes_dir).unwrap();
+                assert!(std::fs::read_dir(&notes_dir).unwrap().next().is_none(), "both failed handover writes left only the in-memory notes");
+                run.add_note("Already delivered by the hook".into(), "Already delivered".into(), Vec::new());
+                assert_eq!(rebuild::notes::claim(&notes_dir), ["Already delivered by the hook"]);
+                let backend_state = missing_builder.then(|| (std::mem::take(&mut app.backends), app.detected.take()));
+                if missing_builder {
+                    assert!(!app.can_build());
+                }
+                assert!(runs.finish(&ws.root));
+                app.poll_run();
+                let retained = app.runs.get(&ws.root).unwrap();
+                assert_eq!(retained.started(), before, "a rejected handoff keeps its original run");
+                assert_eq!(
+                    retained.try_pending_notes().unwrap().iter().map(rebuild::notes::Carried::from).collect::<Vec<_>>(),
+                    expected,
+                    "the exact ids, order, timestamps and pictures survive; a hook-delivered note is excluded"
+                );
+                assert!(expected.iter().all(|note| app.drafts.contains_key(&note.id)), "failed handoff leaves the original drafts recoverable");
+                assert_eq!(seen.lock().unwrap().len(), 1, "only the initial run was accepted");
+                if opened {
+                    assert_eq!(app.state.project_input, "A newer unsent draft");
+                }
+                if let Some((backends, detected)) = backend_state {
+                    app.backends = backends;
+                    app.detected = detected;
+                }
+                if !opened {
+                    app.open_workspace(ws.clone());
+                    settle_conversation(&mut app);
+                }
+                let blocker = if queued {
+                    let blocker = Workspace::create(directory.path(), "Blocker", "Another project", TargetRef::None).unwrap();
+                    app.runs.start(&app.hub, blocker.clone(), RunOptions::default()).unwrap();
+                    Some(blocker)
+                } else {
+                    rejected.store(false, Ordering::SeqCst);
+                    None
+                };
+                let later = missing_builder.then_some("Also add search");
+                if let Some(later) = later {
+                    app.follow_up(Some(later.into()));
+                } else {
+                    app.continue_build();
+                }
+                if let Some(blocker) = blocker {
+                    assert_eq!(app.queue_position(), Some(1));
+                    assert!(app.runs.get(&ws.root).unwrap().waiting().is_empty(), "the accepted queue now owns the exact handoff");
+                    assert!(expected.iter().all(|note| !app.drafts.contains_key(&note.id)));
+                    runs.finish(&blocker.root);
+                    app.poll_run();
+                    assert_eq!(app.queue_position(), None);
+                    assert!(ws.inbox_dir().join("queued-request.json").is_file(), "a refused queued start retains the accepted handoff on disk");
+                    rejected.store(false, Ordering::SeqCst);
+                    app.continue_build();
+                }
+                let accepted = seen.lock().unwrap().last().unwrap().clone();
+                let message = expected.iter().map(|note| note.note.text.as_str()).chain(later).collect::<Vec<_>>().join("\n\n");
+                let shown = expected.iter().map(|note| note.note.shown.as_str()).chain(later).collect::<Vec<_>>().join("\n\n");
+                assert_eq!(accepted.message.as_deref(), Some(message.as_str()));
+                assert_eq!(accepted.shown.as_deref(), Some(shown.as_str()));
+                assert_eq!(accepted.shown_pictures, expected.iter().flat_map(|note| note.note.pictures.clone()).collect::<Vec<_>>());
+                assert_eq!(accepted.carried_notes, expected, "Continue and queued recovery carry each original note once");
+                assert_eq!(
+                    app.state.feed.iter().filter(|item| matches!(item, FeedItem::User(user) if user.text() == shown)).count(),
+                    1,
+                    "the successfully adopted request is shown without reopening the project"
+                );
+                assert_eq!(
+                    app.state.feed.iter().filter(|item| matches!(item, FeedItem::User(_))).count(),
+                    2,
+                    "only the initial request and this handoff remain"
+                );
+                if opened {
+                    assert_eq!(app.state.project_input, "A newer unsent draft");
+                    if !missing_builder {
+                        assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::Error { message, .. } if message == "Follow-up refused.")));
+                    }
+                }
+                assert!(app.open_run().unwrap().is_running());
+                assert!(app.drafts.is_empty());
+                app.runs.stop_all();
+            }
+        }
+    }
+
     /// Counting again after a reset reads the new record but keeps a running build's clock.
     #[test]
     fn a_reset_keeps_a_running_builds_clock() {
@@ -3388,24 +4427,27 @@ mod tests {
     fn a_message_sent_while_a_picture_is_pasted_waits_for_it() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        let identity = ws.identity().unwrap().clone();
         let root = ws.root.clone();
-        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
         app.open_workspace(ws);
         app.state.screen = Screen::Project;
         let shot = d.path().join("shot.png");
         std::fs::write(&shot, b"\x89PNG\r\n\x1a\n").unwrap();
         let (go, wait) = std::sync::mpsc::channel::<()>();
-        let (project, files) = (Some(root.clone()), vec![shot.clone()]);
+        let (project, files) = (Some(identity.clone()), vec![shot.clone()]);
         let job = app.jobs.spawn("Paste pictures", false, move |_| {
             let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
             Ok(Done::Pasted { project, files, refused: None })
         });
-        app.pending_paste = Some(PendingPaste { job, root, send: false, attached: false });
+        app.pending_paste = Some(PendingPaste { job, project: identity, send: false, attached: false });
         // While it's read, it's the one paste: another Ctrl+V waits (`paste_pictures` checks this).
         assert!(app.pasting().is_some_and(|p| p.job == job));
         app.state.project_input = "Like this".into();
         app.send_message();
         assert_eq!(app.state.project_input, "Like this", "it waits for the picture");
+        assert!(runs.started().is_empty(), "no run starts before the paste finishes");
         go.send(()).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.pending_paste.is_some() && std::time::Instant::now() < deadline {
@@ -3415,6 +4457,14 @@ mod tests {
         assert!(app.state.project_input.is_empty() && app.state.project_attachments.is_empty(), "the message went");
         assert!(app.jobs.running().any(|j| j.title == "Attach pictures"), "with its picture");
         assert!(app.pasting().is_none(), "a next paste can start");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while runs.started().is_empty() && std::time::Instant::now() < deadline {
+            app.take_finished_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(runs.started(), std::slice::from_ref(&root), "the pasted picture is sent with an accepted run");
+        assert!(app.state.feed.iter().any(|f| matches!(f, FeedItem::User(t) if t.text() == "Like this\n(1 picture attached)")), "{:?}", app.state.feed);
+        app.runs.stop_all();
     }
 
     /// A video goes in the project's prompt box under its own limit: one over 100 MB is refused
@@ -3424,7 +4474,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
         let root = ws.root.clone();
-        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
         app.open_workspace(ws);
         app.state.screen = Screen::Project;
         let wait = |app: &mut CraftApp, done: &dyn Fn(&CraftApp) -> bool| {
@@ -3454,8 +4505,10 @@ mod tests {
             |a: &CraftApp| a.state.feed.iter().any(|f| matches!(f, FeedItem::User(t) if t.text() == "It crashes here\n(1 picture and 1 video attached)"));
         wait(&mut app, &sent);
         assert!(sent(&app), "{:?}", app.state.feed);
+        assert_eq!(runs.started(), std::slice::from_ref(&root), "the message and its attachments start an accepted run");
         assert!(root.join("attachments/video-1.mp4").is_file(), "the video is kept in the project like a picture");
         assert!(root.join("attachments/picture-1.png").is_file());
+        app.runs.stop_all();
     }
 
     /// Checking a Make picture finishes after the person opened a project: it still belongs to the
@@ -3487,7 +4540,9 @@ mod tests {
     fn sending_while_pictures_are_checked_waits_for_them() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
-        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        let root = ws.root.clone();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
         app.open_workspace(ws);
         app.state.screen = Screen::Project;
         let shot = d.path().join("shot.png");
@@ -3496,6 +4551,7 @@ mod tests {
         app.state.project_input = "Like this".into();
         app.send_message();
         assert_eq!(app.state.project_input, "Like this", "it waits for the picture check");
+        assert!(runs.started().is_empty(), "no run starts before the picture check finishes");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !app.state.feed.iter().any(|f| matches!(f, FeedItem::User(t) if t.text().contains("Like this") && t.text().contains("1 picture attached")))
             && std::time::Instant::now() < deadline
@@ -3508,6 +4564,8 @@ mod tests {
             "{:?}",
             app.state.feed
         );
+        assert_eq!(runs.started(), std::slice::from_ref(&root), "the checked picture is sent with an accepted run");
+        app.runs.stop_all();
     }
 
     /// A Send waiting on one project's checks is not sent in another project, and is not lost when
@@ -3517,26 +4575,40 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a = Workspace::create(&d.path().join("a"), "Alpha", "A notes app", TargetRef::None).unwrap();
         let b = Workspace::create(&d.path().join("b"), "Beta", "A notes app", TargetRef::None).unwrap();
-        let ra = a.root.clone();
-        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        let bridge = d.path().join("bridge");
+        std::fs::create_dir(&bridge).unwrap();
+        let alias = bridge.join("..").join(a.root.strip_prefix(d.path()).unwrap());
+        let a = Workspace::open(&alias).unwrap();
+        let identity = a.identity().unwrap().clone();
+        assert_ne!(a.root, identity.root(), "exercise a real UI path distinct from its canonical identity");
+        // Both sends must actually be accepted. The display-only demo backend has no hub
+        // configuration, so its refused start correctly restores the unsent prompt.
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.settings.build.parallel = 2;
         app.open_workspace(a.clone());
         app.state.screen = Screen::Project;
-        app.pending_attach_checks.insert(ra.clone(), 1);
+        let pic = d.path().join("shot.png");
+        std::fs::write(&pic, b"\x89PNG\r\n\x1a\n").unwrap();
+        let job = app.jobs.next_id();
+        app.attach(vec![pic.clone()]);
         app.state.project_input = "For A".into();
         app.send_message();
-        assert!(app.send_after_checks.contains(&ra));
+        assert_eq!(app.state.project_input, "For A", "the message waits for its noncanonical project's picture check");
+        assert!(app.send_after_checks.contains_key(identity.root()));
+        let checked = wait_for_job(&mut app, job);
 
         app.open_workspace(b.clone());
         app.state.project_input = "For B".into();
         app.send_message();
         assert_eq!(app.state.project_input, "", "B sends without waiting for A's check");
-        let pic = d.path().join("shot.png");
-        std::fs::write(&pic, b"\x89PNG\r\n\x1a\n").unwrap();
-        app.pictures_checked(vec![pic], None, PictureTarget::Attach(Some(ra.clone())));
-        assert!(app.send_after_checks.contains(&ra), "A's Send is kept");
+        assert_eq!(runs.started(), std::slice::from_ref(&b.root), "B is accepted while A's attachment check is still pending");
+        app.handle_done(checked);
+        assert!(app.send_after_checks.contains_key(identity.root()), "A's Send is kept");
+        assert_eq!(app.state.unsent.get(&a.root).unwrap().1, [pic], "the checked picture joins the draft under the original UI path");
         assert!(app.state.project_attachments.is_empty(), "B's box is untouched");
 
-        app.open_workspace(a);
+        app.open_workspace(Workspace::open(identity.root()).unwrap());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !app.state.feed.iter().any(|f| matches!(f, FeedItem::User(t) if t.text().contains("For A") && t.text().contains("1 picture attached")))
             && std::time::Instant::now() < deadline
@@ -3549,6 +4621,8 @@ mod tests {
             "{:?}",
             app.state.feed
         );
+        assert_eq!(runs.started(), [b.root, identity.root().to_path_buf()], "A starts with its picture after reopening its canonical path");
+        app.runs.stop_all();
     }
 
     /// A refused picture clears Send's wait and leaves the message in the box.
@@ -3556,16 +4630,17 @@ mod tests {
     fn a_refused_picture_clears_the_waiting_send() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
-        let root = ws.root.clone();
+        let identity = ws.identity().unwrap().clone();
+        let root = identity.root().to_path_buf();
         let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
         app.open_workspace(ws);
         app.state.screen = Screen::Project;
-        app.pending_attach_checks.insert(root.clone(), 1);
+        app.pending_attach_checks.insert(root.clone(), (identity.clone(), 1));
         app.state.project_input = "Like this".into();
         app.send_message();
-        assert!(app.send_after_checks.contains(&root));
-        app.pictures_checked(Vec::new(), Some("big.png".into()), PictureTarget::Attach(Some(root.clone())));
-        assert!(!app.send_after_checks.contains(&root));
+        assert!(app.send_after_checks.contains_key(&root));
+        app.pictures_checked(Vec::new(), Some("big.png".into()), PictureTarget::Attach(Some(identity)));
+        assert!(!app.send_after_checks.contains_key(&root));
         assert_eq!(app.state.project_input, "Like this");
         assert!(app.state.project_attachments.is_empty());
     }
@@ -3649,19 +4724,19 @@ mod tests {
     fn a_refused_paste_does_not_send_the_waiting_message() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
-        let root = ws.root.clone();
+        let identity = ws.identity().unwrap().clone();
         let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
         app.open_workspace(ws);
         app.state.screen = Screen::Project;
         let big = d.path().join("big.png");
         std::fs::File::create(&big).unwrap().set_len(20 * 1024 * 1024 + 1).unwrap();
         let (go, wait) = std::sync::mpsc::channel::<()>();
-        let (project, files) = (Some(root.clone()), vec![big]);
+        let (project, files) = (Some(identity.clone()), vec![big]);
         let job = app.jobs.spawn("Paste pictures", false, move |_| {
             let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
             Ok(Done::Pasted { project, files, refused: Some("big.png".into()) })
         });
-        app.pending_paste = Some(PendingPaste { job, root, send: false, attached: false });
+        app.pending_paste = Some(PendingPaste { job, project: identity, send: false, attached: false });
         app.state.project_input = "Like this".into();
         app.send_message();
         assert_eq!(app.state.project_input, "Like this", "it waits for the picture");
@@ -3684,16 +4759,16 @@ mod tests {
     fn a_paste_reaches_a_project_only_while_its_screen_shows() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
-        let root = ws.root.clone();
+        let identity = ws.identity().unwrap().clone();
         let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
         app.open_workspace(ws);
         let shot = vec![PathBuf::from("pasted-1.png")];
         app.state.screen = Screen::Home;
-        app.pasted(Some(root.clone()), shot.clone(), None);
+        app.pasted(Some(identity.clone()), shot.clone(), None);
         assert!(app.state.project_attachments.is_empty());
         assert!(app.state.toasts.iter().any(|(t, error)| *error && t.contains("another screen")), "{:?}", app.state.toasts);
         app.state.screen = Screen::Project;
-        app.pasted(Some(root), shot.clone(), None);
+        app.pasted(Some(identity), shot.clone(), None);
         assert_eq!(app.state.project_attachments, shot);
     }
 

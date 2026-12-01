@@ -313,7 +313,7 @@ fn a_ready_run_finishes_the_last_busy_hook_acknowledgement_and_can_still_stop() 
             let left = notes::Carried::from(&self.note);
             notes::hand_over(&dir, self.note.id, &self.note.text, Some(&left.note))?;
             self.notes.lock().unwrap().push(self.note.clone());
-            assert_eq!(notes::claim(&dir), [self.note.text.clone()]);
+            assert_eq!(notes::claim(&dir), std::slice::from_ref(&self.note.text));
             Ok(CheckResult::new(self.id(), cx.round, true, "The build works."))
         }
     }
@@ -902,7 +902,7 @@ fn local_acceptance_and_durable_receipts_share_the_copy_reservation() {
         fn try_send(&mut self, _: &str) -> Result<(), ToolError> {
             self.sends += 1;
             assert_eq!(self.sends, 1, "receipt failures cannot start a fresh conversation for an accepted prompt");
-            assert_eq!(self.identity.reserve_exclusive().err().expect("acceptance must still own the project reservation").code, ErrorCode::TimedOut);
+            assert_eq!(self.identity.reserve_exclusive().expect_err("acceptance must still own the project reservation").code, ErrorCode::TimedOut);
             if let Some(id) = self.broken_receipt {
                 std::fs::create_dir(self.dir.join(format!("{id}.read.json"))).unwrap();
             }

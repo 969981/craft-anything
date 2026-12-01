@@ -346,7 +346,7 @@ mod tests {
                 accept_prompt(&dir, 7).unwrap();
                 assert!(take_left(&dir, true).is_empty(), "accepted prompts never replay after a restart");
             } else {
-                assert_eq!(take_left(&dir, true), [note.clone()], "a restart retains the exact unaccepted request");
+                assert_eq!(take_left(&dir, true), std::slice::from_ref(&note), "a restart retains the exact unaccepted request");
             }
         }
         hand_over(&dir, 7, &note.text, Some(&note)).unwrap();

@@ -105,7 +105,15 @@ impl Player for Android {
         use crate::android_device::{self, Choice, DeviceRef};
         use crate::tools::{adb_tools, emulator_tools};
         let app = ws.app_dir();
-        let Some(apk) = crate::outputs::debug_apk(&app) else {
+        let scan = crate::outputs::find_debug_apk(&app);
+        if scan.truncated {
+            return Err(ToolError::new(
+                ErrorCode::NotSupported,
+                "Stopped searching app/ for a debug APK after hitting the folder entry limit; cannot be sure which APK is the latest build.",
+            )
+            .with_remediation("Clean build caches or large temporary directories inside app/ and try again."));
+        }
+        let Some(apk) = scan.apk else {
             return Err(ToolError::new(ErrorCode::NotFound, "No debug APK was built yet in app/.")
                 .with_remediation("Build it with the stack's own build so it lands under build/outputs/…/debug/ (a rebuild does)."));
         };

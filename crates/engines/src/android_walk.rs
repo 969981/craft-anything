@@ -160,19 +160,22 @@ fn centre(n: &Value) -> Option<(u32, u32, i64, i64)> {
 
 /// The controls of a screen a walk may tap, in reading order (top to bottom, then left to right),
 /// each with its key: its kind and label, numbered when several share them (list rows).
+/// Numbering happens before filtering on mutable `enabled` state so disabling one duplicate row
+/// does not renumber the remaining rows onto an already-tried key.
 fn candidates(tree: &Value) -> Vec<(String, u32, u32)> {
-    let mut found: Vec<(i64, i64, String, u32, u32)> = nodes(tree)
-        .filter(|n| flag(n, "clickable") && flag(n, "enabled") && !flag(n, "checkable") && !typed_into(n) && !says(n, RISKY_WORDS))
-        .filter_map(|n| centre(n).map(|(x, y, top, left)| (top, left, name(n), x, y)))
+    let mut found: Vec<(i64, i64, String, u32, u32, bool)> = nodes(tree)
+        .filter(|n| flag(n, "clickable") && !flag(n, "checkable") && !typed_into(n) && !says(n, RISKY_WORDS))
+        .filter_map(|n| centre(n).map(|(x, y, top, left)| (top, left, name(n), x, y, flag(n, "enabled"))))
         .collect();
     found.sort_by_key(|a| (a.0, a.1));
     let mut seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     found
         .into_iter()
-        .map(|(_, _, name, x, y)| {
+        .filter_map(|(_, _, name, x, y, enabled)| {
             let n = seen.entry(name.clone()).or_insert(0);
             *n = n.saturating_add(1);
-            (if *n == 1 { name } else { format!("{name} #{n}") }, x, y)
+            let key = if *n == 1 { name } else { format!("{name} #{n}") };
+            enabled.then_some((key, x, y))
         })
         .collect()
 }

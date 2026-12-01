@@ -323,31 +323,30 @@ fn android_bundle_show(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, T
             "A bundle is what a store turns into APKs; the APKs a device gets (and their signatures) are made from it later, so signing isn't read here.",
         ));
         "aab"
+    } else if z.entries.iter().any(|e| e.name == "AndroidManifest.xml") {
+        // Check for a root manifest before scanning for nested `.apk` files so a standalone APK
+        // that happens to bundle a plugin APK under `assets/` is still reported as itself.
+        parts.push(read_apk(&input.bytes, &input.name));
+        "apk"
     } else {
         let apks: Vec<&zip::ZipEntry> = z.entries.iter().filter(|e| !e.is_dir && e.name.to_ascii_lowercase().ends_with(".apk")).collect();
         if apks.is_empty() {
-            if z.entries.iter().any(|e| e.name == "AndroidManifest.xml") {
-                parts.push(read_apk(&input.bytes, &input.name));
-                "apk"
-            } else {
-                return Err(ToolError::unsupported(format!("{} holds no APKs and no bundle modules", input.name))
-                    .with_remediation("Pass an .apks, .xapk, .aab or .apk file."));
-            }
-        } else {
-            for (i, e) in apks.iter().enumerate() {
-                ctx.cancel.check()?;
-                if i >= MAX_PARTS {
-                    truncated = true;
-                    break;
-                }
-                ctx.report(Some(i as f32 / apks.len() as f32), format!("Reading {}", e.name));
-                match zip::read_entry(&input.bytes, e, MAX_INNER) {
-                    Ok(b) => parts.push(read_apk(&b, &e.name)),
-                    Err(err) => parts.push(json!({"file": e.name, "error": err.to_string()})),
-                }
-            }
-            "apk-set"
+            return Err(ToolError::unsupported(format!("{} holds no APKs and no bundle modules", input.name))
+                .with_remediation("Pass an .apks, .xapk, .aab or .apk file."));
         }
+        for (i, e) in apks.iter().enumerate() {
+            ctx.cancel.check()?;
+            if i >= MAX_PARTS {
+                truncated = true;
+                break;
+            }
+            ctx.report(Some(i as f32 / apks.len() as f32), format!("Reading {}", e.name));
+            match zip::read_entry(&input.bytes, e, MAX_INNER) {
+                Ok(b) => parts.push(read_apk(&b, &e.name)),
+                Err(err) => parts.push(json!({"file": e.name, "error": err.to_string()})),
+            }
+        }
+        "apk-set"
     };
     if truncated {
         lims.push(Limitation::new("truncated", format!("Only the first {MAX_PARTS} parts were read.")));

@@ -78,15 +78,29 @@ fn adb_app_state_show(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, To
     if let Some(pkg) = &package {
         // Checked again: a package taken from the device's own listing is still an outside value.
         let pkg = adb::validate_package(pkg)?;
-        let pids: Vec<u32> = adb
-            .shell(serial, &format!("pidof {pkg}"))
-            .map(|o| o.stdout_text().split_whitespace().filter_map(|w| w.parse().ok()).take(64).collect())
-            .unwrap_or_default();
+        let (running, pids) = match adb.shell(serial, &format!("pidof {pkg}")) {
+            Ok(o) => {
+                let parsed: Vec<u32> = o.stdout_text().split_whitespace().filter_map(|w| w.parse().ok()).take(64).collect();
+                (Some(!parsed.is_empty()), parsed)
+            }
+            Err(err) => {
+                lims.push(Limitation::new("pidof_failed", format!("Could not check whether {pkg} is running: {}", err.message)));
+                (None, Vec::new())
+            }
+        };
         let dump = adb.shell(serial, &format!("dumpsys package {pkg}"))?;
-        let perms = android_state::parse_permissions(&dump.stdout_text(), pkg);
-        if !perms.found {
-            lims.push(Limitation::new("package_not_listed", format!("The device's package listing doesn't name {pkg}; it may not be installed.")));
-        }
+        let dump_text = dump.stdout_text();
+        let dump_failed = !dump.success && dump_text.trim().is_empty();
+        let perms = android_state::parse_permissions(&dump_text, pkg);
+        let installed = if dump_failed {
+            lims.push(Limitation::new("package_dump_failed", format!("The device did not return package details for {pkg}.")));
+            None
+        } else {
+            if !perms.found {
+                lims.push(Limitation::new("package_not_listed", format!("The device's package listing doesn't name {pkg}; it may not be installed.")));
+            }
+            Some(perms.found)
+        };
         if perms.truncated {
             lims.push(Limitation::new("permissions_truncated", format!("Permissions were cut at {}.", android_state::MAX_PERMISSIONS)));
         }
@@ -95,8 +109,8 @@ fn adb_app_state_show(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, To
         let granted = perms.held.iter().filter(|x| x.granted == Some(true)).count();
         app = json!({
             "package": pkg,
-            "installed": perms.found,
-            "running": !pids.is_empty(),
+            "installed": installed,
+            "running": running,
             "pids": pids,
             "on_screen": stack.resumed.as_ref().is_some_and(|r| r.package == pkg),
             "tasks": stack.tasks_of(pkg).map(|t| t.id).collect::<Vec<_>>(),

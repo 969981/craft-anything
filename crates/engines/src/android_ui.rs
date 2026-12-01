@@ -365,8 +365,15 @@ fn node(id: usize, parent: Option<usize>, depth: usize, attrs: &str) -> UiNode {
         }
     }
     // Attributes come in any order, so the text is decided only once class and `password` are known.
+    // Redact `content_desc` on password fields and on editable fields that contain typed text (apps
+    // often echo typed values into accessibility descriptions), while keeping the accessibility
+    // label on empty non-password fields so secret-field heuristics can still recognise them.
     if n.password || is_editable(&n.class) {
-        n.text_hidden = !text.is_empty();
+        let redact_desc = n.password || !text.is_empty();
+        n.text_hidden = !text.is_empty() || (redact_desc && !n.content_desc.is_empty());
+        if redact_desc {
+            n.content_desc.clear();
+        }
     } else {
         n.text = text;
     }

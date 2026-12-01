@@ -1068,14 +1068,15 @@ fn adb_file_download(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     done(e)
 }
 
-/// A PNG of the device's screen (`exec-out screencap -p`), checked to be one.
+/// A PNG of the device's screen (`exec-out screencap -p`), verified by bounded PNG decoding so a
+/// truncated or garbled capture is never saved as a valid screenshot.
 pub(super) fn screencap(adb: &Adb, serial: &str) -> Result<Vec<u8>, ToolError> {
     let out = adb.exec_out(serial, "screencap -p")?;
     if !out.success && out.stdout.is_empty() {
         return Err(exec_error("screencap", &out));
     }
-    if out.stdout.len() < 8 || out.stdout.get(1..4) != Some(b"PNG") {
-        return Err(ToolError::new(ErrorCode::GarbledOutput, "The screenshot did not come back as a PNG.")
+    if super::web_common::decode_png(&out.stdout).is_err() {
+        return Err(ToolError::new(ErrorCode::GarbledOutput, "The screenshot did not come back as a valid PNG.")
             .with_remediation("Some devices block screen capture; try again or capture it on the device."));
     }
     Ok(out.stdout)
@@ -1208,8 +1209,11 @@ pub(crate) fn launch_package(adb: &Adb, serial: &str, package: &str) -> Result<S
     let line = format!("monkey -p {package} -c android.intent.category.LAUNCHER 1");
     let out = adb.shell(serial, &line)?;
     let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
-    if combined.contains("No activities found") || combined.contains("Error") {
-        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("Could not launch {package}: {}", tail_text(&combined).trim()))
+    if !out.success || combined.contains("No activities found") || combined.contains("Error") {
+        let msg = tail_text(&combined);
+        let msg = msg.trim();
+        let detail = if msg.is_empty() { format!("exit code {:?}", out.code) } else { msg.to_string() };
+        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("Could not launch {package}: {detail}"))
             .with_remediation("The app may have no launcher activity; use adb_activity_open with an explicit component.")
             .with_details(json!({"step": "launch", "serial": serial})));
     }
@@ -1222,8 +1226,11 @@ pub(crate) fn force_stop(adb: &Adb, serial: &str, package: &str) -> Result<(), T
     ensure_online(adb, serial)?;
     let out = adb.shell(serial, &format!("am force-stop {package}"))?;
     let combined = format!("{}{}", out.stdout_text(), out.stderr_text());
-    if combined.contains("Error") || combined.contains("Exception") {
-        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("am force-stop failed: {}", tail_text(&combined).trim())));
+    if !out.success || combined.contains("Error") || combined.contains("Exception") {
+        let msg = tail_text(&combined);
+        let msg = msg.trim();
+        let detail = if msg.is_empty() { format!("exit code {:?}", out.code) } else { msg.to_string() };
+        return Err(ToolError::new(ErrorCode::ProgramFailed, format!("am force-stop failed: {detail}")));
     }
     Ok(())
 }

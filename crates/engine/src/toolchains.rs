@@ -139,11 +139,23 @@ impl Toolchain {
     /// JDK the build works under, when the toolchain needs one. Fails, saying which JDKs work,
     /// when none can be found.
     pub fn environment(&self) -> Result<Vec<(String, String)>, craft_anything_evidence::ToolError> {
-        self.environment_from(&crate::jdk::Sources::host())
+        self.environment_from(&crate::jdk::Sources::host(), None)
     }
 
-    fn environment_from(&self, sources: &crate::jdk::Sources) -> Result<Vec<(String, String)>, craft_anything_evidence::ToolError> {
-        let Some(range) = self.jdk.as_deref().and_then(crate::jdk::range) else { return Ok(Vec::new()) };
+    /// Like [`Self::environment`], but also inspects `dir` (such as its Gradle wrapper version)
+    /// when narrowing the compatible JDK range.
+    pub fn environment_for(&self, dir: &Path) -> Result<Vec<(String, String)>, craft_anything_evidence::ToolError> {
+        self.environment_from(&crate::jdk::Sources::host(), Some(dir))
+    }
+
+    fn environment_from(&self, sources: &crate::jdk::Sources, dir: Option<&Path>) -> Result<Vec<(String, String)>, craft_anything_evidence::ToolError> {
+        let Some(name) = self.jdk.as_deref() else { return Ok(Vec::new()) };
+        let Some(range) = (match dir {
+            Some(d) => crate::jdk::range_for_dir(name, d),
+            None => crate::jdk::range(name),
+        }) else {
+            return Ok(Vec::new());
+        };
         let jdk = crate::jdk::choose(range, sources)?;
         Ok(vec![("JAVA_HOME".to_string(), jdk.home.display().to_string())])
     }
@@ -352,11 +364,11 @@ mod tests {
         let (too_new, ok) = (jdk(dir.path(), "jdk-27", "27.0.1"), jdk(&dir.path().join("studio"), "jbr", "21.0.8"));
         let sources = crate::jdk::Sources { java_home: Some(too_new), path_java: None, roots: vec![(dir.path().join("studio"), 1)] };
         let tool = |name: &str| catalogue().iter().find(|t| t.name == name).unwrap();
-        assert_eq!(tool("Android (Gradle)").environment_from(&sources).unwrap(), vec![("JAVA_HOME".to_string(), ok.display().to_string())]);
-        assert_eq!(tool("React Native (Android)").environment_from(&sources).unwrap().len(), 1);
-        assert!(tool("Node.js").environment_from(&sources).unwrap().is_empty(), "no JDK for a tool that doesn't need one");
+        assert_eq!(tool("Android (Gradle)").environment_from(&sources, None).unwrap(), vec![("JAVA_HOME".to_string(), ok.display().to_string())]);
+        assert_eq!(tool("React Native (Android)").environment_from(&sources, None).unwrap().len(), 1);
+        assert!(tool("Node.js").environment_from(&sources, None).unwrap().is_empty(), "no JDK for a tool that doesn't need one");
         let none = crate::jdk::Sources { roots: vec![], ..sources };
-        let err = tool("Android (Gradle)").environment_from(&none).unwrap_err();
+        let err = tool("Android (Gradle)").environment_from(&none, None).unwrap_err();
         assert!(err.remediation.unwrap_or_default().contains("JDK 17 to 25"));
     }
 

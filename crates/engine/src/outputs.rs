@@ -987,9 +987,20 @@ const APK_MAX_DEPTH: usize = 10;
 /// Most folder entries looked at while searching for a built APK.
 const APK_MAX_ENTRIES: usize = 50_000;
 
-/// The newest debug APK a build left under `app` (`…/build/outputs/…/debug/*.apk`, or Flutter's
-/// `flutter-apk/app-debug.apk` or `app-profile.apk`), searched without following links and with limits.
-pub fn debug_apk(app: &Path) -> Option<PathBuf> {
+/// Outcome of searching `app` for a built debug APK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApkScan {
+    /// Newest matching debug APK seen before finishing (or hitting the entry cap).
+    pub apk: Option<PathBuf>,
+    /// True when the scan hit `APK_MAX_ENTRIES` before checking every folder, so a newer APK may
+    /// have been missed.
+    pub truncated: bool,
+}
+
+/// Search `app` for the newest debug APK (`…/build/outputs/…/debug/*.apk`, Flutter's
+/// `flutter-apk/app-debug.apk` or `app-profile.apk`, or .NET MAUI's `bin/Debug/…/*-Signed.apk`),
+/// without following links and with limits. Reports whether the entry cap cut the search short.
+pub fn find_debug_apk(app: &Path) -> ApkScan {
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     let mut stack = vec![(app.to_path_buf(), 0usize)];
     let mut seen = 0usize;
@@ -998,7 +1009,7 @@ pub fn debug_apk(app: &Path) -> Option<PathBuf> {
         for e in entries.flatten() {
             seen += 1;
             if seen > APK_MAX_ENTRIES {
-                return best.map(|b| b.1);
+                return ApkScan { apk: best.map(|b| b.1), truncated: true };
             }
             let Ok(kind) = e.file_type() else { continue };
             let path = e.path();
@@ -1007,17 +1018,16 @@ pub fn debug_apk(app: &Path) -> Option<PathBuf> {
             {
                 stack.push((path, depth + 1));
             } else if kind.is_file() && name.ends_with(".apk") {
-                let p = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-                let debug =
-                    p.contains("/outputs/") && (p.contains("/debug/") || name.contains("debug") || (p.contains("/flutter-apk/") && name == "app-profile.apk"));
+                // Classify using the path relative to `app` so a parent folder name like
+                // `/work/outputs/debug/` cannot turn a release APK into a debug build.
+                let inside = path.strip_prefix(app).unwrap_or(&path).to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                let rel = format!("/{inside}");
+                let debug = rel.contains("/outputs/")
+                    && (rel.contains("/debug/") || name.contains("debug") || (rel.contains("/flutter-apk/") && name == "app-profile.apk"));
                 // .NET (MAUI) writes bin/Debug/<framework>/<id>-Signed.apk, with an unsigned copy
-                // beside it that no device installs: only the signed one counts. Judged from the
-                // folder inside `app`, so a parent folder's name can't make an APK a debug build.
-                let dotnet = || {
-                    let inside = path.strip_prefix(app).unwrap_or(&path).to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-                    format!("/{inside}").contains("/bin/debug/") && name.ends_with("-signed.apk")
-                };
-                if debug || dotnet() {
+                // beside it that no device installs: only the signed one counts.
+                let dotnet = rel.contains("/bin/debug/") && name.ends_with("-signed.apk");
+                if debug || dotnet {
                     let at = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
                     if best.as_ref().is_none_or(|(t, _)| at > *t) {
                         best = Some((at, path));
@@ -1026,7 +1036,12 @@ pub fn debug_apk(app: &Path) -> Option<PathBuf> {
             }
         }
     }
-    best.map(|b| b.1)
+    ApkScan { apk: best.map(|b| b.1), truncated: false }
+}
+
+/// The newest debug APK a build left under `app`, when the search completes within its bounds.
+pub fn debug_apk(app: &Path) -> Option<PathBuf> {
+    find_debug_apk(app).apk
 }
 
 /// The package name an APK's manifest gives.

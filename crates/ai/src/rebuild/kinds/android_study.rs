@@ -375,14 +375,29 @@ fn walk_launched(io: &mut dyn Study, s: &Setup, serial: &str, package: &str, wal
     };
 
     let screens = recorded(new).map_or(0, |doc| captures(&doc).len());
-    // Replace the earlier study's walk (a person's was never reached here).
-    if walk.exists()
-        && let Err(e) = std::fs::remove_dir_all(walk)
-    {
-        return skip(io, &format!("The earlier study's walk in capture/{ORIGINAL_WALK}/ couldn't be replaced ({e}); the new one is in capture/{NEW_WALK}/."));
+    // Replace the earlier study's walk recoverably: move the previous baseline aside first, and
+    // restore it if moving the new walk into place fails.
+    let backup = walk.with_file_name(format!("{ORIGINAL_WALK}.prev"));
+    let had_old = walk.exists();
+    if had_old {
+        if backup.exists() {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        if let Err(e) = std::fs::rename(walk, &backup) {
+            return skip(
+                io,
+                &format!("The earlier study's walk in capture/{ORIGINAL_WALK}/ couldn't be moved aside ({e}); the new one is in capture/{NEW_WALK}/."),
+            );
+        }
     }
     if let Err(e) = std::fs::rename(new, walk) {
+        if had_old {
+            let _ = std::fs::rename(&backup, walk);
+        }
         return skip(io, &format!("The walk couldn't be moved into capture/{ORIGINAL_WALK}/ ({e}); it is in capture/{NEW_WALK}/."));
+    }
+    if had_old {
+        let _ = std::fs::remove_dir_all(&backup);
     }
     let mode =
         if s.deep { "Deep mode read its package from the manifest" } else { "its package was told from the device's app list before and after the install" };

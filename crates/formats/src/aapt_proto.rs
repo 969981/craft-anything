@@ -15,6 +15,8 @@ pub const MAX_NODES: usize = 200_000;
 pub const MAX_DEPTH: usize = 256;
 /// Longest string kept from a field.
 const MAX_STRING: usize = 64 * 1024;
+/// Most protobuf fields decoded from a single message before stopping.
+const MAX_FIELDS: usize = 250_000;
 
 /// One field of a message: its number and value.
 enum Field<'a> {
@@ -42,6 +44,9 @@ fn fields(data: &[u8]) -> Result<Vec<(u64, Field<'_>)>, FormatError> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos < data.len() {
+        if out.len() >= MAX_FIELDS {
+            return Err(FormatError::Malformed(format!("protobuf message exceeds {MAX_FIELDS} fields")));
+        }
         let key = varint(data, &mut pos)?;
         let (num, wire) = (key >> 3, key & 7);
         let f = match wire {
@@ -100,17 +105,53 @@ fn reference(data: &[u8]) -> Result<(String, u32, bool), FormatError> {
     Ok((shown, id, attribute))
 }
 
+fn decode_complex(v: u32) -> f64 {
+    let mantissa = ((v as i32) >> 8) as f64;
+    let radix = (v >> 4) & 0x3;
+    let scale = match radix {
+        0 => 1.0,
+        1 => 1.0 / 128.0,
+        2 => 1.0 / 32768.0,
+        _ => 1.0 / 8388608.0,
+    };
+    mantissa * scale
+}
+
+fn format_dimension(v: u32) -> String {
+    let val = decode_complex(v);
+    let unit = match v & 0xf {
+        0 => "px",
+        1 => "dp",
+        2 => "sp",
+        3 => "pt",
+        4 => "in",
+        5 => "mm",
+        _ => "",
+    };
+    format!("{val}{unit}")
+}
+
+fn format_fraction(v: u32) -> String {
+    let val = decode_complex(v) * 100.0;
+    let unit = match v & 0xf {
+        0 => "%",
+        1 => "%p",
+        _ => "%",
+    };
+    format!("{val}{unit}")
+}
+
 /// A compiled value (`Item`): its text and the binary-XML type it matches.
 fn item(data: &[u8]) -> Result<(String, ResValue), FormatError> {
     let fs = fields(data)?;
-    let none = ResValue { data_type: 0, data: 0 };
+    let unknown = ResValue { data_type: 0xff, data: 0 };
     // Reference { type = 1; id = 2; name = 3 }
     if let Some(r) = message(&fs, 1) {
         let (shown, id, attribute) = reference(r)?;
         return Ok((shown, ResValue { data_type: if attribute { 0x02 } else { 0x01 }, data: id }));
     }
-    // String { value = 1 } and RawString { value = 1 }
-    for num in [2, 3] {
+    // String (2), RawString (3), StyledString (4), FileReference (5) all carry their text in field 1.
+    for num in [2, 3, 4, 5] {
         if let Some(s) = message(&fs, num) {
             return Ok((string_field(&fields(s)?, 1).unwrap_or_default(), ResValue { data_type: 0x03, data: 0 }));
         }
@@ -132,11 +173,13 @@ fn item(data: &[u8]) -> Result<(String, ResValue), FormatError> {
                 7 => (format!("{v:#x}"), ResValue { data_type: 0x11, data: v }),
                 8 => ((if v != 0 { "true" } else { "false" }).into(), ResValue { data_type: 0x12, data: u32::from(v != 0) }),
                 9..=12 => (format!("#{v:08x}"), ResValue { data_type: 0x1c, data: v }),
-                _ => (format!("{v:#x}"), none),
+                13 => (format_dimension(v), ResValue { data_type: 0x05, data: v }),
+                14 => (format_fraction(v), ResValue { data_type: 0x06, data: v }),
+                _ => ("<unsupported>".into(), unknown),
             });
         }
     }
-    Ok((String::new(), none))
+    Ok(("<unsupported>".into(), unknown))
 }
 
 /// An attribute (`XmlAttribute { namespace_uri = 1; name = 2; value = 3; resource_id = 5; compiled_item = 6 }`).

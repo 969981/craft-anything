@@ -278,7 +278,14 @@ pub fn report(ipa: &Ipa, offset: usize, limit: usize) -> Report {
     more_pages |= m1 || m2 || m3 || libraries.as_ref().is_some_and(|l| l.1);
 
     let libs: Vec<&str> = x.map(|x| x.libraries.items.iter().map(|l| l.name.as_str()).collect()).unwrap_or_default();
-    let made = detect(ipa.names.iter().map(String::as_str), libs.iter().copied());
+    let app_prefix = ipa.app.as_deref().map(|a| format!("{}/", a.trim_end_matches('/')));
+    let signal_names = ipa.names.iter().map(String::as_str).filter(|name| match (&ipa.app, &app_prefix) {
+        // Keep paths inside the selected `.app` bundle and archive-level entries outside `Payload/`
+        // (such as `SwiftSupport/`), while excluding sibling `.app` bundles.
+        (Some(app), Some(prefix)) if name.starts_with("Payload/") => *name == app.as_str() || name.starts_with(prefix.as_str()),
+        _ => true,
+    });
+    let made = detect(signal_names, libs.iter().copied());
 
     let executable = x.map(|x| {
         json!({

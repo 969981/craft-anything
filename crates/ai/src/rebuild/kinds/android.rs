@@ -3,7 +3,7 @@
 //! a debug APK, and checked by building.
 
 use super::*;
-use crate::rebuild::output::{apk_package, debug_apk};
+use crate::rebuild::output::{apk_package, find_debug_apk};
 use craft_anything_engine::workspace::Claim;
 
 pub struct AndroidKind;
@@ -323,7 +323,11 @@ impl Check for ScreenCheck {
             r.unknowns.push(note);
             r
         };
-        let Some(apk) = debug_apk(&cx.ws.app_dir()) else {
+        let scan = find_debug_apk(&cx.ws.app_dir());
+        if scan.truncated {
+            return Ok(unknown("The screens weren't compared: searching app/ for a debug APK hit the folder entry limit.".into()));
+        }
+        let Some(apk) = scan.apk else {
             return Ok(unknown("The screens weren't compared: no debug APK was built.".into()));
         };
         let Some(package) = std::fs::read(&apk).ok().and_then(|b| apk_package(&b)) else {
@@ -335,7 +339,9 @@ impl Check for ScreenCheck {
             return Ok(unknown("The screens weren't compared: no device is connected.".into()));
         };
         // Clear and stop the rebuild before each replay so every run starts from the same first-launch state.
-        let _ = cx.call("adb_app_force_stop", json!({"serial": serial, "package": package, "clear_data": true}));
+        if let Err(e) = cx.call("adb_app_force_stop", json!({"serial": serial, "package": package, "clear_data": true})) {
+            return Ok(unknown(format!("The screens weren't compared: could not reset {package} before replay: {}", e.message)));
+        }
         if let Err(e) = cx.call("adb_app_launch", json!({"serial": serial, "package": package})) {
             return Ok(CheckResult::new(id, round, false, format!("{package} didn't start for the screen check: {}", e.message)));
         }
@@ -413,7 +419,11 @@ impl Check for InstallCheck {
             r.unknowns.push(note);
             r
         };
-        let Some(apk) = debug_apk(&cx.ws.app_dir()) else {
+        let scan = find_debug_apk(&cx.ws.app_dir());
+        if scan.truncated {
+            return Ok(unknown("The build wasn't tried on a device: searching app/ for a debug APK hit the folder entry limit.".into()));
+        }
+        let Some(apk) = scan.apk else {
             return Ok(CheckResult::new(
                 id,
                 round,
@@ -422,7 +432,7 @@ impl Check for InstallCheck {
             ));
         };
         let bytes = std::fs::read(&apk).map_err(|e| ToolError::io(apk.display(), e))?;
-        let Some(package) = apk_package(&bytes) else {
+        let Some(apk_pkg) = apk_package(&bytes) else {
             return Ok(CheckResult::new(id, round, false, format!("{} has no readable AndroidManifest.xml naming a package.", apk.display())));
         };
         let devices = match cx.call("adb_devices_find", json!({"for_check": true})) {
@@ -438,15 +448,24 @@ impl Check for InstallCheck {
         // Install and start it as Play does. A virtual device is started without a window and left
         // running, so the person can try the app on it (Play then gives it a window).
         let played = cx.call("project_play", json!({"project": cx.ws.root.display().to_string(), "on": "android", "device": device, "no_window": true}));
-        let serial = match played {
-            Ok(out) => out.to_json().pointer("/result/serial").and_then(Value::as_str).unwrap_or(&device).to_string(),
+        let (serial, package) = match played {
+            Ok(out) => {
+                let v = out.to_json();
+                let Some(s) = v.pointer("/result/serial").and_then(Value::as_str).map(str::to_string) else {
+                    return Ok(unknown("project_play succeeded without reporting which device serial it launched on.".into()));
+                };
+                let Some(p) = v.pointer("/result/package").and_then(Value::as_str).map(str::to_string) else {
+                    return Ok(unknown("project_play succeeded without reporting which package it launched.".into()));
+                };
+                (s, p)
+            }
             Err(e) => {
                 let Some(claims) = play_failure(&e) else {
                     return Ok(unknown(format!("The build wasn't tried on a device: {}", e.message)));
                 };
                 let on = e.details.as_ref().and_then(|d| d.get("serial")).and_then(Value::as_str).unwrap_or(&device).to_string();
                 let note = if claims.len() > 1 {
-                    format!("{package} installed on {on} but didn't start: {}", e.message)
+                    format!("{apk_pkg} installed on {on} but didn't start: {}", e.message)
                 } else {
                     format!("The APK didn't install on {on}: {}", e.message)
                 };

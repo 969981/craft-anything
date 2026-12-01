@@ -663,9 +663,6 @@ fn project_play(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErro
     let p: PlayParams = parse_params(params)?;
     let ws = open(&p.project)?;
     let app = ws.app_dir();
-    if crate::outputs::site_dir(&app).is_some() {
-        return Err(ToolError::new(ErrorCode::NotSupported, "This project made a website.").with_remediation("Use project_preview to see it."));
-    }
     // Refused before anything runs: what can't be a serial or a virtual device's name.
     if let Some(d) = &p.device
         && craft_anything_engines::adb::validate_serial(d).is_err()
@@ -675,6 +672,9 @@ fn project_play(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErro
             .with_remediation("Use a serial adb_devices_find lists or a name adb_emulators_list shows."));
     }
     let named = p.on.as_deref().map(crate::play::named).transpose()?;
+    if named.is_none() && crate::outputs::site_dir(&app).is_some() {
+        return Err(ToolError::new(ErrorCode::NotSupported, "This project made a website.").with_remediation("Use project_preview to see it."));
+    }
     let player = match named {
         Some(player) => {
             if !player.finds(&app, super::pin_tools::godot(ctx).as_deref()) {

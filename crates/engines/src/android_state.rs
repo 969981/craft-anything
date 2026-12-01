@@ -184,6 +184,9 @@ pub struct Permission {
     pub name: String,
     pub kind: PermissionKind,
     pub granted: Option<bool>,
+    /// Android user id (e.g. `0` for primary, `10` for work profile) on per-user runtime grants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<u32>,
 }
 
 /// An app's permissions, as `dumpsys package` lists them.
@@ -211,6 +214,7 @@ pub fn parse_permissions(text: &str, package: &str) -> Permissions {
     let mut held = BTreeSet::new();
     let mut section_ok = false;
     let mut sub: Option<(In, usize)> = None;
+    let mut current_user: Option<(u32, usize)> = None;
     let marker = format!("Package [{package}]");
     for line in text.lines().take(MAX_LINES) {
         let line = line.get(..line.len().min(MAX_LINE)).unwrap_or_default();
@@ -222,9 +226,23 @@ pub fn parse_permissions(text: &str, package: &str) -> Permissions {
         if indent == 0 {
             section_ok = t == "Packages:" || t == "Shared users:";
             sub = None;
+            current_user = None;
             continue;
         }
         if !section_ok {
+            continue;
+        }
+        if let Some((_, u_indent)) = current_user
+            && indent <= u_indent
+        {
+            current_user = None;
+        }
+        if let Some(rest) = t.strip_prefix("User ")
+            && let Some((uid, _)) = rest.split_once(':')
+            && let Ok(uid) = uid.trim().parse::<u32>()
+        {
+            current_user = Some((uid, indent));
+            sub = None;
             continue;
         }
         if t.starts_with(&marker) {
@@ -258,9 +276,10 @@ pub fn parse_permissions(text: &str, package: &str) -> Permissions {
                         }
                     }
                     In::Held(kind) => {
-                        if held.insert((kind, name.to_string())) {
+                        let user = if kind == PermissionKind::Runtime { current_user.map(|(u, _)| u) } else { None };
+                        if held.insert((kind, user, name.to_string())) {
                             let granted = rest.split([',', ' ']).find_map(|w| w.strip_prefix("granted=")).and_then(|v| v.parse::<bool>().ok());
-                            out.held.push(Permission { name: name.to_string(), kind, granted });
+                            out.held.push(Permission { name: name.to_string(), kind, granted, user });
                         }
                     }
                 }

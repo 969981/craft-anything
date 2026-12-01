@@ -46,6 +46,53 @@ impl Range {
     }
 }
 
+/// Read the Gradle wrapper version `(major, minor)` from `gradle/wrapper/gradle-wrapper.properties`
+/// (or `android/gradle/wrapper/gradle-wrapper.properties` for Flutter/React Native projects).
+pub fn gradle_wrapper_version(dir: &Path) -> Option<(u32, u32)> {
+    for rel in ["gradle/wrapper/gradle-wrapper.properties", "android/gradle/wrapper/gradle-wrapper.properties"] {
+        let Ok(text) = std::fs::read_to_string(dir.join(rel)) else { continue };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('#') || !line.starts_with("distributionUrl") {
+                continue;
+            }
+            if let Some(after) = line.split("gradle-").nth(1) {
+                let mut nums = after.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+                if let (Some(maj), Some(min)) = (nums.next().and_then(|s| s.parse().ok()), nums.next().and_then(|s| s.parse().ok())) {
+                    return Some((maj, min));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Like [`range`], but narrows the maximum JDK when `dir` holds a Gradle wrapper whose version
+/// does not support newer Java releases (for example Gradle 8.4 cannot run on Java 21).
+pub fn range_for_dir(name: &str, dir: &Path) -> Option<Range> {
+    let mut r = range(name)?;
+    if name == "gradle"
+        && let Some((maj, min)) = gradle_wrapper_version(dir)
+    {
+        let gradle_max = match (maj, min) {
+            (0..=7, _) => 17,
+            (8, 0..=4) => 20,
+            (8, 5..=7) => 21,
+            (8, 8..=9) => 22,
+            (8, 10..=13) => 23,
+            (8, _) | (9, 0) => 24,
+            _ => r.max,
+        };
+        if gradle_max < r.max && gradle_max >= r.min {
+            r.max = gradle_max;
+            if r.prefer > r.max {
+                r.prefer = if r.max >= 17 && r.min <= 17 { 17 } else { r.max };
+            }
+        }
+    }
+    Some(r)
+}
+
 /// A JDK found on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Jdk {
@@ -65,7 +112,7 @@ const ROOTS: &[KnownRoot] = &[
     KnownRoot { os: "windows", base: Base::Env("LOCALAPPDATA"), rel: "JetBrains/Toolbox/apps", depth: 6 },
     KnownRoot { os: "macos", base: Base::Dir("/Library/Java/JavaVirtualMachines"), rel: "", depth: 3 },
     KnownRoot { os: "macos", base: Base::Env("HOME"), rel: "Library/Java/JavaVirtualMachines", depth: 3 },
-    KnownRoot { os: "macos", base: Base::Dir("/Applications"), rel: "", depth: 4 },
+    KnownRoot { os: "macos", base: Base::Dir("/Applications"), rel: "", depth: 5 },
     KnownRoot { os: "macos", base: Base::Dir("/opt/homebrew/opt"), rel: "", depth: 5 },
     KnownRoot { os: "linux", base: Base::Dir("/usr/lib/jvm"), rel: "", depth: 1 },
     KnownRoot { os: "linux", base: Base::Dir("/usr/java"), rel: "", depth: 1 },

@@ -138,19 +138,25 @@ fn recorded(step: &Step, secret: bool) -> Value {
     }
 }
 
-/// What one capture saved, and anything it couldn't.
-fn capture(adb: &Adb, serial: &str, dir: &Path, index: usize, step: Value, tree_out: &mut Option<UiTree>) -> Result<Value, ToolError> {
+/// What one capture saved, and anything it couldn't. When `suppress_picture` is true (after a
+/// secret text step), the screenshot is intentionally omitted so typed secrets are never saved in
+/// an unredacted PNG.
+fn capture(adb: &Adb, serial: &str, dir: &Path, index: usize, step: Value, suppress_picture: bool, tree_out: &mut Option<UiTree>) -> Result<Value, ToolError> {
     let stem = format!("step-{index:02}");
     let mut problems = Vec::new();
-    let picture = match screencap(adb, serial) {
-        Ok(png) => {
-            let file = format!("{stem}.png");
-            write_atomic(&dir.join(&file), &png)?;
-            Some(file)
-        }
-        Err(e) => {
-            problems.push(format!("picture: {}", e.message));
-            None
+    let picture = if suppress_picture {
+        None
+    } else {
+        match screencap(adb, serial) {
+            Ok(png) => {
+                let file = format!("{stem}.png");
+                write_atomic(&dir.join(&file), &png)?;
+                Some(file)
+            }
+            Err(e) => {
+                problems.push(format!("picture: {}", e.message));
+                None
+            }
         }
     };
     let (controls, package, summary) = match read_screen(adb, serial) {
@@ -289,7 +295,7 @@ fn walk(
     let mut tree: Option<UiTree> = None;
     let mut captures = Vec::new();
     if after == 0 {
-        captures.push(capture(adb, serial, dir, 0, Value::Null, &mut tree)?);
+        captures.push(capture(adb, serial, dir, 0, Value::Null, false, &mut tree)?);
     } else {
         tree = read_screen(adb, serial).ok();
     }
@@ -304,11 +310,20 @@ fn walk(
         }
         ctx.report(Some(i as f32 / total as f32), format!("Step {} of {total}", i.saturating_add(1)));
         // Text typed into a field that looks like a password is kept out, marked or not.
-        let secret = matches!(step, Step::Text { .. })
-            && (matches!(step, Step::Text { secret: true, .. })
-                || keep_out.get(i).copied().unwrap_or(false)
-                // A screen that couldn't be read may be a password's: its text is kept out too.
-                || tree.as_ref().is_none_or(|t| focused(t).is_some_and(looks_secret)));
+        // Refresh focus right before typing so a preceding wait or navigation cannot leave stale focus.
+        let secret = if matches!(step, Step::Text { .. }) {
+            let explicit = matches!(step, Step::Text { secret: true, .. }) || keep_out.get(i).copied().unwrap_or(false);
+            if explicit {
+                true
+            } else {
+                tree = read_screen(adb, serial).ok();
+                // If the fresh tree could not be read, is partial, or has no known focused control,
+                // keep the text out rather than risking recording a secret in plaintext.
+                tree.as_ref().is_none_or(|t| t.incomplete || t.dropped > 0 || focused(t).is_none_or(looks_secret))
+            }
+        } else {
+            false
+        };
         secrets = secrets.saturating_add(usize::from(secret));
         kept.push(recorded(step, secret));
         match command {
@@ -333,7 +348,7 @@ fn walk(
             }
         }
         std::thread::sleep(settle);
-        captures.push(capture(adb, serial, dir, after.saturating_add(captures.len()), recorded(step, secret), &mut tree)?);
+        captures.push(capture(adb, serial, dir, after.saturating_add(captures.len()), recorded(step, secret), secret, &mut tree)?);
     }
     Ok(Walk { steps: kept, captures, stopped, secrets })
 }
@@ -394,6 +409,28 @@ fn adb_walkthrough_record(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput
     let (dir, file, w) = match &earlier {
         Some(doc) => {
             let dir = Path::new(&p.output_directory).to_path_buf();
+            // Verify the device is still on the screen where the earlier recording ended before
+            // sending any appended steps.
+            if let Some(last) = doc.get("captures").and_then(Value::as_array).and_then(|a| a.last()) {
+                let saved_pkg = last.get("package").and_then(Value::as_str);
+                let live = read_screen(&adb, serial).map_err(|e| {
+                    ToolError::new(
+                        ErrorCode::ProgramFailed,
+                        format!("Could not verify that the device is still on the last saved screen before appending: {}", e.message),
+                    )
+                    .with_remediation("Restore the saved screen on the device or start a new recording.")
+                })?;
+                let live_pkg = live.nodes.iter().map(|n| n.package.as_str()).find(|s| !s.is_empty());
+                if let Some(expected) = saved_pkg
+                    && live_pkg != Some(expected)
+                {
+                    return Err(ToolError::invalid(format!(
+                        "Cannot append: the walkthrough ended on {expected}, but the device is now showing {}.",
+                        live_pkg.unwrap_or("another screen")
+                    ))
+                    .with_remediation("Return the device to the saved screen or start a new recording."));
+                }
+            }
             let after = doc.get("captures").and_then(Value::as_array).map_or(0, Vec::len);
             let w = walk(ctx, &adb, serial, &dir, &p.steps, &commands, settle, &[], after)?;
             let file = write_manifest(&dir, &extend_manifest(doc, settle_ms, &w))?;
@@ -645,12 +682,14 @@ fn compare_capture(old_dir: &Path, old: Option<&Value>, new_dir: &Path, new: &Va
         _ => None,
     };
     let (old_tree, new_tree) = (tree(old_dir, old), tree(new_dir, new));
-    let (added, removed, controls_known) = match (&old_tree, &new_tree) {
+    let tree_complete = |t: &Value| t.get("incomplete").and_then(Value::as_bool) != Some(true) && t.get("dropped").and_then(Value::as_u64).unwrap_or(0) == 0;
+    let (added, removed, controls_known, controls_complete) = match (&old_tree, &new_tree) {
         (Some(a), Some(b)) => {
+            let complete = tree_complete(a) && tree_complete(b);
             let (a, b) = (control_names(a, !other_app), control_names(b, !other_app));
-            (b.difference(&a).cloned().collect::<Vec<_>>(), a.difference(&b).cloned().collect::<Vec<_>>(), true)
+            (b.difference(&a).cloned().collect::<Vec<_>>(), a.difference(&b).cloned().collect::<Vec<_>>(), true, complete)
         }
-        _ => (vec![], vec![], false),
+        _ => (vec![], vec![], false, false),
     };
     let (old_png, new_png) = (picture(old_dir, old), picture(new_dir, new));
     // Where the controls both have sit, as shares of each screen, so densities compare.
@@ -668,13 +707,16 @@ fn compare_capture(old_dir: &Path, old: Option<&Value>, new_dir: &Path, new: &Va
         _ => Value::Null,
     };
     let picture_changed = picture.get("difference_fraction").and_then(Value::as_f64).map(|f| f > PICTURE_CHANGE);
-    let changed = (same_app == Some(false) && !other_app) || !added.is_empty() || !removed.is_empty() || !controls_known;
+    // Unmeasured controls are reported via `controls_compared: false` / `controls_complete: false`
+    // rather than counted as an observed screen difference.
+    let changed = (same_app == Some(false) && !other_app) || !added.is_empty() || !removed.is_empty();
     json!({
         "index": index,
         "original": true,
         "changed": changed,
         "same_app": same_app,
         "controls_compared": controls_known,
+        "controls_complete": controls_complete,
         "controls_added": added.len(),
         "controls_removed": removed.len(),
         "added": added.iter().take(MAX_LISTED).collect::<Vec<_>>(),

@@ -78,7 +78,7 @@ fn run_tool(
     let Some((program, args)) = tool.command(app, command) else {
         return Err(ToolError::invalid(format!("{} has no such command.", tool.name)));
     };
-    let tool_env = tool.environment()?;
+    let tool_env = tool.environment_for(app)?;
     let mut combined: Vec<(&str, &OsStr)> = Vec::with_capacity(env.len() + tool_env.len());
     combined.extend_from_slice(env);
     for (k, v) in &tool_env {

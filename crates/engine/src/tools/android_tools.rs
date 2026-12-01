@@ -382,22 +382,22 @@ fn load_pkg(ctx: &Ctx<'_>, path: Option<&str>, want_dex: bool) -> Result<Pkg, To
     }
     let mut z =
         zip::parse(&pkg.input.bytes, 500_000).map_err(|e| ToolError::new(ErrorCode::NotSupported, format!("Couldn't read the APK's ZIP directory: {e}")))?;
-    // A split APK set (.apks, .xapk): read its base APK, the one whose manifest names no split.
-    if !z.entries.iter().any(|e| e.name == "AndroidManifest.xml")
-        && let Some((name, base)) = base_of_set(&pkg.input.bytes, &z)
-    {
-        pkg.warnings.push(format!("read the base APK {name} of this split APK set; other splits (resources, native code, features) are not read here"));
-        pkg.input.bytes = base.into();
-        z = zip::parse(&pkg.input.bytes, 500_000)
-            .map_err(|e| ToolError::new(ErrorCode::NotSupported, format!("Couldn't read the base APK's ZIP directory: {e}")))?;
-    }
-    // An App Bundle: read its base module.
+    // An App Bundle: check its base module before looking for nested APKs (an AAB can package an
+    // APK under `base/root/` as a resource).
     if !z.entries.iter().any(|e| e.name == "AndroidManifest.xml") && z.entries.iter().any(|e| e.name == "base/manifest/AndroidManifest.xml") {
         pkg.scope = Some((
             "bundle_base_module_only",
             "Read the base module of this App Bundle; its other modules (feature modules, configuration splits) are not read here. Native code and assets are counted in the base module only.".into(),
         ));
         pkg.module = Some("base/".into());
+    } else if !z.entries.iter().any(|e| e.name == "AndroidManifest.xml")
+        && let Some((name, base)) = base_of_set(&pkg.input.bytes, &z, &ctx.cancel)?
+    {
+        // A split APK set (.apks, .xapk): read its base APK, the one whose manifest names no split.
+        pkg.warnings.push(format!("read the base APK {name} of this split APK set; other splits (resources, native code, features) are not read here"));
+        pkg.input.bytes = base.into();
+        z = zip::parse(&pkg.input.bytes, 500_000)
+            .map_err(|e| ToolError::new(ErrorCode::NotSupported, format!("Couldn't read the base APK's ZIP directory: {e}")))?;
     }
     let dex_dir = if pkg.module.is_some() { "base/dex/" } else { "" };
     if want_dex {
@@ -427,26 +427,31 @@ fn load_pkg(ctx: &Ctx<'_>, path: Option<&str>, want_dex: bool) -> Result<Pkg, To
 /// Most APKs looked at when finding a set's base.
 const MAX_SET_APKS: usize = 256;
 
-/// The base APK of a split APK set: its name and bytes. `None` when the ZIP holds no APK whose
-/// manifest names no split.
-fn base_of_set(bytes: &[u8], z: &zip::ZipArchive) -> Option<(String, Vec<u8>)> {
+/// The base APK of a split APK set: its name and bytes. `Ok(None)` when the ZIP holds no APK whose
+/// manifest names no split; propagates cancellation.
+fn base_of_set(bytes: &[u8], z: &zip::ZipArchive, cancel: &crate::CancelToken) -> Result<Option<(String, Vec<u8>)>, ToolError> {
     let mut apks: Vec<&zip::ZipEntry> = z.entries.iter().filter(|e| !e.is_dir && e.name.to_ascii_lowercase().ends_with(".apk")).take(MAX_SET_APKS).collect();
     // Look at the likely names first; every APK is still checked by its manifest.
     apks.sort_by_key(|e| {
         let n = e.name.to_ascii_lowercase();
         !(n.ends_with("base.apk") || n.ends_with("base-master.apk"))
     });
-    apks.into_iter().find_map(|e| {
-        let inner = zip::read_entry(bytes, e, MAX_APK).ok()?;
-        let iz = zip::parse(&inner, 500_000).ok()?;
-        let m = iz.entries.iter().find(|x| x.name == "AndroidManifest.xml")?;
-        let doc = axml::parse(&zip::read_entry(&inner, m, MAX_MEMBER).ok()?).ok()?;
+    for e in apks {
+        cancel.check()?;
+        let Ok(inner) = zip::read_entry(bytes, e, MAX_APK) else { continue };
+        let Ok(iz) = zip::parse(&inner, 500_000) else { continue };
+        let Some(m) = iz.entries.iter().find(|x| x.name == "AndroidManifest.xml") else { continue };
+        let Ok(manifest_bytes) = zip::read_entry(&inner, m, MAX_MEMBER) else { continue };
+        let Ok(doc) = axml::parse(&manifest_bytes) else { continue };
         let is_split = doc.nodes.iter().any(|n| match n {
             axml::Node::Start { name, attributes, .. } if name == "manifest" => attributes.iter().any(|a| a.name == "split" && !a.value.is_empty()),
             _ => false,
         });
-        (!is_split).then(|| (e.name.clone(), inner))
-    })
+        if !is_split {
+            return Ok(Some((e.name.clone(), inner)));
+        }
+    }
+    Ok(None)
 }
 
 fn member(pkg: &Pkg, name: &str) -> Option<Result<Vec<u8>, String>> {

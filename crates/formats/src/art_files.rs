@@ -383,9 +383,9 @@ fn versioned_magic(w: &[u8], magic: &[u8; 4]) -> bool {
     w.starts_with(magic) && w.get(4..7).is_some_and(|v| v.iter().all(u8::is_ascii_digit)) && w.get(7) == Some(&0)
 }
 
-/// DEX headers (`dex\n0NN\0`) inside `data`.
+/// DEX (`dex\n0NN\0`) and CompactDex (`cdexNNN\0`) headers inside `data`.
 fn count_dex(data: &[u8]) -> usize {
-    data.windows(8).filter(|w| versioned_magic(w, b"dex\n")).take(MAX_DEX).count()
+    data.windows(8).filter(|w| versioned_magic(w, b"dex\n") || versioned_magic(w, b"cdex")).take(MAX_DEX).count()
 }
 
 fn version_text(b: &[u8]) -> String {

@@ -79,8 +79,12 @@ struct Paragraph {
 
     pub glyphs: Vec<Glyph>,
 
-    /// See [`Row::extra_glyphs`]; their owners index [`Self::glyphs`].
+    /// See [`Row::extra_glyphs`]; their owners index [`Self::glyphs`], in order.
     pub extra_glyphs: Vec<ExtraGlyph>,
+
+    /// Indices of [`Self::glyphs`] that continue the cluster before them, in
+    /// order. A row never breaks before one.
+    pub continuations: Vec<usize>,
 
     /// In case of an empty paragraph ("\n"), use this as height.
     pub empty_paragraph_height: f32,
@@ -93,6 +97,7 @@ impl Paragraph {
             section_index_at_start,
             glyphs: vec![],
             extra_glyphs: vec![],
+            continuations: vec![],
             empty_paragraph_height: 0.0,
         }
     }
@@ -527,6 +532,7 @@ fn emit_continuation_glyphs(
     let physical_x = paragraph.cursor_x_px.round() as i32;
 
     for chr in cluster_text.chars().skip(cluster_glyph_count) {
+        paragraph.continuations.push(paragraph.glyphs.len());
         paragraph
             .glyphs
             .push(ctx.glyph(chr, physical_x, 0.0, face_metrics, UvRect::default()));
@@ -832,7 +838,9 @@ fn line_break(
             }
         }
 
-        row_break_candidates.add(i, &paragraph.glyphs[i..]);
+        if paragraph.continuations.binary_search(&(i + 1)).is_err() {
+            row_break_candidates.add(i, &paragraph.glyphs[i..]);
+        }
     }
 
     if row_start_idx < paragraph.glyphs.len() {
@@ -876,9 +884,10 @@ fn line_break(
 /// The extra glyphs of a paragraph whose owners are the paragraph's `glyphs`
 /// in a row, with their owners renumbered from that row's first glyph.
 fn extra_glyphs_of(extra_glyphs: &[ExtraGlyph], glyphs: Range<usize>) -> Vec<ExtraGlyph> {
-    extra_glyphs
+    let start = extra_glyphs.partition_point(|extra| extra.owner < glyphs.start);
+    let end = extra_glyphs.partition_point(|extra| extra.owner < glyphs.end);
+    extra_glyphs[start..end]
         .iter()
-        .filter(|extra| glyphs.contains(&extra.owner))
         .map(|extra| ExtraGlyph {
             owner: extra.owner - glyphs.start,
             ..*extra
@@ -975,6 +984,8 @@ fn replace_last_glyph_with_overflow_character(
 
         // We didn't fit - pop the last glyph and try again.
         if let Some(last_glyph) = row.glyphs.pop() {
+            let kept = row.glyphs.len();
+            row.extra_glyphs.retain(|extra| extra.owner < kept);
             section_index = last_glyph.section_index;
         } else {
             section_index = row.section_index_at_start;
@@ -2090,5 +2101,64 @@ mod tests {
         let glyphs = &galley.rows[0].row.glyphs;
         let details: Vec<_> = glyphs.iter().map(|g| (g.chr, g.advance_width)).collect();
         (galley.size().x, glyphs.len(), details)
+    }
+
+    /// Fonts with Noto Sans Thai from a craft-fonts checkout named by `CRAFT_FONTS_DIR`, where
+    /// "ำ" shapes into more glyphs than characters; `None` without one.
+    fn fonts_with_thai() -> Option<FontsImpl> {
+        let dir = std::env::var_os("CRAFT_FONTS_DIR")?;
+        let path = std::path::Path::new(&dir).join("fonts/noto-sans-thai/NotoSansThai.ttf");
+        let bytes = std::fs::read(path).ok()?;
+        let mut definitions = FontDefinitions::default();
+        definitions
+            .font_data
+            .insert("thai".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        definitions
+            .families
+            .get_mut(&FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "thai".to_owned());
+        Some(FontsImpl::new(TextOptions::default(), definitions))
+    }
+
+    #[test]
+    fn test_wrap_keeps_a_cluster_on_one_row() {
+        let Some(mut fonts) = fonts_with_thai() else {
+            return;
+        };
+        let mut job = LayoutJob::single_section("น้ำน้ำน้ำ".into(), TextFormat::default());
+        job.wrap.max_width = 1.0;
+        job.wrap.break_anywhere = true;
+        let galley = layout(&mut fonts, 1.0, job.into());
+        assert_eq!(
+            galley.rows.iter().map(|row| row.text()).collect::<Vec<_>>(),
+            vec!["น้ำ", "น้ำ", "น้ำ"]
+        );
+    }
+
+    #[test]
+    fn test_elision_paints_no_marks_of_trimmed_glyphs_beside_the_overflow_character() {
+        let Some(mut fonts) = fonts_with_thai() else {
+            return;
+        };
+        let mut elided_widths = 0;
+        for max_width in 1..80 {
+            let mut job = LayoutJob::single_section("น้ำน้ำน้ำน้ำน้ำ".into(), TextFormat::default());
+            job.wrap.max_width = max_width as f32;
+            job.wrap.max_rows = 1;
+            let galley = layout(&mut fonts, 1.0, job.into());
+            if !galley.elided {
+                continue;
+            }
+            elided_widths += 1;
+            let row = &galley.rows[0].row;
+            let overflow = row.glyphs.last().unwrap();
+            assert_eq!(overflow.chr, '…');
+            // One quad: the '…' alone, without marks of the letters it replaced.
+            let overflow_vertices =
+                row.visuals.mesh.vertices.len() - overflow.first_vertex as usize;
+            assert_eq!(overflow_vertices, 4, "width {max_width}: {:?}", row.text());
+        }
+        assert!(elided_widths > 0, "no width elided the text");
     }
 }

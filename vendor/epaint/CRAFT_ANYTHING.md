@@ -20,6 +20,9 @@ further back: after typing "น้ำปั้น" the caret showed before the l
 vowels, and Arabic letters drawn as a letter plus its dots, do the same.
 
 `crates/ui-egui/src/theme.rs` `with_craft_fonts_the_caret_follows_thai_sara_am` fails without it.
+Wrapping and elision of such clusters are tested in `src/text/text_layout.rs`; with `CRAFT_FONTS_DIR`
+set, run them from a copy of this directory outside the workspace (`cargo test --lib -- text_layout`),
+since cargo does not test a patched dependency that has dev-dependencies.
 
 ## Removing it
 

@@ -651,7 +651,7 @@ Live: the project's latest build	פעיל: הבנייה העדכנית של הפ
 Load a picture	לטעון תמונה
 Load a screenshot	טעינת צילום מסך
 Load model options	לטעון אפשרויות מודל
-Loading…	טוען…
+Loading…	טעינה…
 Log	יומן
 Look again	לבדוק שוב
 Look at a game	לבחון משחק
@@ -663,12 +663,12 @@ Look for projects again	לחפש פרויקטים שוב
 Looked at everything	הכול נבדק
 Looked at part of it	חלק נבדק
 Looked at {a} of {b}	נבדקו {a} מתוך {b}
-Looking for AI on this computer…	מחפש AI במחשב זה…
-Looking for game engines on this computer…	מחפש מנועי משחק במחשב זה…
-Looking for the game's files…	מחפש את קובצי המשחק…
+Looking for AI on this computer…	חיפוש AI במחשב זה…
+Looking for game engines on this computer…	חיפוש מנועי משחק במחשב זה…
+Looking for the game's files…	חיפוש קובצי המשחק…
 Looking inside needs Deep mode	הצצה פנימה מצריכה מצב Deep
 Looking inside software you own or are allowed to examine is normal and often protected (learning, compatibility, security). Saying why helps you keep to it; it stays on this computer.	הצצה לתוך תוכנה שבבעלותך או שמותר לך לבחון היא שגרתית ולעיתים קרובות מוגנת (למידה, תאימות, אבטחה). ציון הסיבה עוזר לך לעמוד בכך; המידע נשאר במחשב זה.
-Looking on this computer…	מחפש במחשב זה…
+Looking on this computer…	חיפוש במחשב זה…
 Low	נמוך
 Mach-O structure	מבנה Mach-O
 Made a copy: {name}	נוצר עותק: {name}
@@ -1192,11 +1192,11 @@ Use {name}	שימוש ב-{name}
 Value flow	זרימת ערכים
 About	אודות
 Version	גרסה
-Waiting	ממתין
-Waiting for another build to finish: this one starts next.	ממתין לסיום בנייה אחרת: בנייה זו תתחיל מיד אחריה.
-Waiting for other builds to finish: {n} in line.	ממתין לסיום בניות אחרות: {n} בתור.
-Waiting: the builder reads it at its next step. Up arrow to edit.	ממתין: הבונה יקרא זאת בצעד הבא שלו. חץ למעלה לעריכה.
-Waiting: the builder reads these at its next step. Up arrow to edit the last.	ממתין: הבונה קורא את אלה בצעד הבא שלו. חץ למעלה לעריכת האחרונה.
+Waiting	המתנה
+Waiting for another build to finish: this one starts next.	המתנה לסיום בנייה אחרת: בנייה זו תתחיל מיד אחריה.
+Waiting for other builds to finish: {n} in line.	המתנה לסיום בניות אחרות: {n} בתור.
+Waiting: the builder reads it at its next step. Up arrow to edit.	המתנה: הבונה יקרא זאת בצעד הבא שלו. חץ למעלה לעריכה.
+Waiting: the builder reads these at its next step. Up arrow to edit the last.	המתנה: הבונה קורא את אלה בצעד הבא שלו. חץ למעלה לעריכת האחרונה.
 Want answers in plain words?	רוצה תשובות במילים פשוטות?
 Watch a Mac app's calls	מעקב אחר קריאות של אפליקציית Mac
 Watch a page over time	מעקב אחר דף לאורך זמן
@@ -1278,7 +1278,7 @@ Worked it out: computed step by step from things we saw.	הוסק: חושב של
 Worked through {n} steps	עבר על {n} שלבים
 Working on it	עובד על זה
 Working on your answer	עובד על התשובה שלך
-Working out how much space a copy takes…	מחשב כמה מקום תופס עותק…
+Working out how much space a copy takes…	חישוב המקום שתופס עותק…
 Working…	עובד…
 Working… ({n} steps so far)	עובד… ({n} שלבים עד כה)
 Write a project file	כתיבת קובץ פרויקט
@@ -1462,7 +1462,7 @@ In this project, {kind}: {choice}.	בפרויקט הזה, {kind}: {choice}.
 Couldn't change the approvals:	לא ניתן היה לשנות את האישורים:
 What the builder may do without asking you, in this project.	מה שמותר לבונה לעשות בלי לשאול אותך, בפרויקט הזה.
 Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.	ברירת המחדל עוקבת אחרי מצב אוטומטי: כשהוא פועל, פעולות שניתן לבטל ממשיכות והשאר נדחות; כשהוא כבוי, הבונה שואל.
-Connecting to {name}… {seconds} s	מתחבר אל {name}… {seconds} שנ'
+Connecting to {name}… {seconds} s	התחברות אל {name}… {seconds} שנ'
 Stopped adding {name}.	הוספת {name} הופסקה.
 It isn't there any more, so {program} runs in its place.	הוא כבר לא נמצא שם, ולכן {program} פועל במקומו.
 Use it	שימוש בזה
@@ -1472,9 +1472,9 @@ ArtCraft Launcher manages this app's version. Change its version there.	ArtCraft
 Check again	בדיקה חוזרת
 Check for Updates	בדיקת עדכונים
 Check for Updates…	בדיקת עדכונים…
-Checking for updates…	בודק עדכונים…
+Checking for updates…	בדיקת עדכונים…
 Couldn't check for updates: {error}	לא ניתן היה לבדוק עדכונים: {error}
-Downloading and verifying the update…	מוריד ומאמת את העדכון…
+Downloading and verifying the update…	הורדת העדכון ואימותו…
 No installer is available for this platform.	אין תוכנית התקנה זמינה לפלטפורמה הזו.
 Releases	מהדורות
 Save your work and stop running tasks before installing an update.	יש לשמור את העבודה ולעצור משימות פעילות לפני התקנת עדכון.
@@ -1513,7 +1513,7 @@ if it needs one	אם נדרש
 model name	שם מודל
 Custom model	מודל מותאם
 Custom model or alias…	מודל או כינוי מותאם…
-Looking for models…	מחפש מודלים…
+Looking for models…	חיפוש מודלים…
 {n} models found	נמצאו {n} מודלים
 1 model found	נמצא מודל 1
 It lists no models yet.	עדיין לא מופיעים בו מודלים.
@@ -1522,7 +1522,7 @@ Answered in {seconds} s	נענה תוך {seconds} שניות
 Answered in {seconds} s: {reply}	נענה תוך {seconds} שניות: {reply}
 Installed: {reply}	מותקן: {reply}
 Test	בדיקה
-Testing…	בודק…
+Testing…	בדיקה…
 Test an AI	בדיקת AI
 Anthropic API	Anthropic API
 OpenAI API	OpenAI API
@@ -1539,7 +1539,7 @@ API-format workflow JSON, optional	קובץ JSON של תהליך עבודה בפ
 on your server	בשרת שלך
 No key needed; pictures are made on your server.	לא נדרש מפתח; תמונות נוצרות בשרת שלך.
 Test ComfyUI	בדיקת ComfyUI
-Looking for checkpoints…	מחפש נקודות ביקורת…
+Looking for checkpoints…	חיפוש נקודות ביקורת…
 {n} checkpoints found	נמצאו {n} נקודות ביקורת
 1 checkpoint found	נמצאה נקודת ביקורת 1
 Needs a ComfyUI address and checkpoint in Settings → Builds. Until then the game is built without them.	נדרשות כתובת ComfyUI ונקודת ביקורת תחת הגדרות → בנייה. עד אז המשחק נבנה בלעדיהן.

@@ -135,15 +135,16 @@ fn repair_lone_surrogate_escapes(input: &[u8]) -> Vec<u8> {
                 let is_low = (0xDC00..=0xDFFF).contains(&cp);
                 if is_high {
                     let j = i + 6;
-                    let pair_low = u32::from_str_radix(std::str::from_utf8(&input[j + 2..j + 6]).unwrap_or(""), 16).unwrap_or(0);
-                    let paired = j + 6 <= input.len()
-                        && input[j] == b'\\'
-                        && input[j + 1] == b'u'
-                        && is_hex4(&input[j + 2..j + 6])
-                        && (0xDC00..=0xDFFF).contains(&pair_low);
+                    let paired = match input.get(j..j + 6) {
+                        Some([b'\\', b'u', hex @ ..]) if is_hex4(hex) => {
+                            let low = u32::from_str_radix(std::str::from_utf8(hex).unwrap_or(""), 16).unwrap_or(0);
+                            (0xDC00..=0xDFFF).contains(&low)
+                        }
+                        _ => false,
+                    };
                     if paired {
-                        out.extend_from_slice(&input[i..i + 6]);
-                        i += 6;
+                        out.extend_from_slice(&input[i..j + 6]);
+                        i = j + 6;
                         continue;
                     }
                     out.extend_from_slice(b"\\ufffd");
@@ -386,6 +387,31 @@ mod tests {
         assert_eq!(file_bytes(&data, &archive, archive.get("numeric").unwrap()), Some(&b""[..]));
         assert!(archive.get("external").unwrap().unpacked);
         assert_eq!(file_bytes(&data, &archive, archive.get("external").unwrap()), None);
+    }
+
+    fn header_archive(json: &[u8]) -> Vec<u8> {
+        let mut data = 4u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&((json.len() + 8) as u32).to_le_bytes());
+        data.extend_from_slice(&((json.len() + 4) as u32).to_le_bytes());
+        data.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        data.extend_from_slice(json);
+        data
+    }
+
+    #[test]
+    fn high_surrogate_escape_near_header_end_does_not_panic() {
+        // Fewer than six bytes after the high surrogate: the pair lookahead must not slice past the end.
+        assert!(parse(&header_archive(br#"{"files":{},"x":"\ud800"}"#), 10).unwrap().entries.is_empty());
+        for json in [&br#"{"\ud800":1}"#[..], br#"{"files":{"\ud800"#, br#"{"files":{"\ud800\u"#] {
+            assert!(matches!(parse(&header_archive(json), 10), Err(AsarError::BadJson(_))), "{}", String::from_utf8_lossy(json));
+        }
+    }
+
+    #[test]
+    fn valid_surrogate_pair_escape_keeps_both_halves() {
+        let archive = parse(&header_archive(br#"{"files":{"a\ud83d\ude00.txt":{"size":0,"offset":"0"}}}"#), 10).unwrap();
+        assert_eq!(archive.entries.len(), 1);
+        assert_eq!(archive.entries[0].path, "a\u{1F600}.txt");
     }
 
     #[test]

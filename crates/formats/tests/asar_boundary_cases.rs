@@ -30,6 +30,22 @@ fn header_over_max_bytes_is_rejected() {
 }
 
 #[test]
+fn high_surrogate_escape_at_header_end_does_not_panic() {
+    let bytes = archive_with_json(br#"{"\ud800":1}"#);
+    assert!(matches!(asar::parse(&bytes, 10), Err(AsarError::BadJson(_))));
+    let bytes = archive_with_json(br#"{"files":{},"x":"\ud800"}"#);
+    assert!(asar::parse(&bytes, 10).unwrap().entries.is_empty());
+}
+
+#[test]
+fn surrogate_pair_escape_in_a_name_survives() {
+    let bytes = archive_with_json(br#"{"files":{"a\ud83d\ude00.txt":{"size":0,"offset":"0"}}}"#);
+    let archive = asar::parse(&bytes, 10).unwrap();
+    assert_eq!(archive.entries.len(), 1);
+    assert_eq!(archive.entries[0].path, "a\u{1F600}.txt");
+}
+
+#[test]
 fn non_object_json_headers_are_rejected() {
     for raw in [b"".as_slice(), b"[]", b"123", b"\"str\""] {
         let bytes = archive_with_json(raw);

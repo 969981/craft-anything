@@ -120,6 +120,17 @@ mod tests {
             let _ = zip_has_entry(&junk, "AndroidManifest.xml");
             let _ = looks_like_asar(&junk);
         }
+        // ASAR headers whose JSON ends inside or just after a high-surrogate escape.
+        let json = br#"{"files":{"a\ud83d\ude00":{},"\ud800\udc00"#;
+        for cut in 0..=json.len() {
+            let json = &json[..cut];
+            let mut data = 4u32.to_le_bytes().to_vec();
+            for word in [json.len() + 8, json.len() + 4, json.len()] {
+                data.extend_from_slice(&(word as u32).to_le_bytes());
+            }
+            data.extend_from_slice(json);
+            let _ = asar::parse(&data, 10);
+        }
         let mut mz = b"MZ".to_vec();
         mz.resize(0x40, 0);
         mz[0x3c] = 0xff;

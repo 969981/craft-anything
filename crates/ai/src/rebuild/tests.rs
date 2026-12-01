@@ -709,10 +709,12 @@ fn a_note_written_for_the_hook_carries_its_answers() {
     assert_eq!(claimed.len(), 1);
     assert!(claimed[0].contains("where is the score kept"), "{}", claimed[0]);
     assert!(notes::was_read(&dir, id));
-    // The run ended before relaying it: its raw text goes next, and the next run's mode decides
-    // whether the answers are included, so they stay untold here.
-    assert_eq!(run.take_notes().len(), 1);
-    assert_eq!(questions::untold(&ws, false).len(), 1, "the next run decides whether to tell it");
+    // The hook already delivered this request. Finishing before relay must not send it again.
+    // Handoff leaves the claim marker and question acknowledgement unchanged.
+    run.running.store(false, Ordering::SeqCst);
+    assert!(run.take_notes().is_empty(), "a hook-delivered note is not a request for the next run");
+    assert!(notes::was_read(&dir, id), "finished-run handoff keeps the hook's claim");
+    assert_eq!(questions::untold(&ws, false).len(), 1, "handoff itself does not acknowledge the attached answers");
 }
 
 /// A run as `RebuildRun::start` makes it, without a builder.

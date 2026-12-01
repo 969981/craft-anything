@@ -215,7 +215,9 @@ impl ProjectGuard {
         let inbox = root.join("inbox");
         let mut created_inbox = false;
         if create {
-            let mut builder = std::fs::DirBuilder::new();
+            let builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            let mut builder = builder;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt as _;

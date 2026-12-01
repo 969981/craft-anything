@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
@@ -1276,6 +1276,20 @@ fn nothing_done(backend: &str) -> AgentEvent {
 /// builder turn, since a hung hook alone never touches stdout again to reset it).
 const RESULT_GRACE: Duration = Duration::from_secs(5);
 
+/// Most stderr lines one turn shows in the feed: a long stack trace would fill it otherwise. The
+/// process keeps its own capped copy for the error message either way.
+const STDERR_LINES_SHOWN: usize = 200;
+
+/// What the feed shows for a turn's `n`th non-empty stderr line, counting from 0: the line itself
+/// up to the cap, one note when the cap is reached, then nothing.
+fn stderr_output(n: usize, line: &str) -> Option<AgentEvent> {
+    match n.cmp(&STDERR_LINES_SHOWN) {
+        std::cmp::Ordering::Less => Some(AgentEvent::Output { text: line.to_string() }),
+        std::cmp::Ordering::Equal => Some(AgentEvent::Output { text: "(The agent printed more; the rest isn't shown here.)".to_string() }),
+        std::cmp::Ordering::Greater => None,
+    }
+}
+
 /// One message as one run of the agent's program (here or over SSH), its events sent on `tx`
 /// as they come. Returns the `TurnDone` that ends the turn, whatever happened, for the caller to
 /// send once the conversation can take the next message. The session it reports is kept for the
@@ -1464,6 +1478,7 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     let parser = Arc::new(Mutex::new(StreamParser::new(adapter.clone())));
     let (p2, tx2, tx_err, lost2, failure2) = (parser.clone(), tx.clone(), tx.clone(), lost.clone(), failure.clone());
     let (stderr_parser, stderr_lost) = (parser.clone(), lost.clone());
+    let stderr_shown = AtomicUsize::new(0);
     let failed_tools = Arc::new(AtomicBool::new(false));
     let (failed_tools2, failed_tools3) = (failed_tools.clone(), failed_tools.clone());
     let stop2 = stop.clone();
@@ -1531,8 +1546,10 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
             for event in events {
                 let _ = tx_err.send(event);
             }
-            if !l.trim().is_empty() {
-                let _ = tx_err.send(AgentEvent::Output { text: l.to_string() });
+            if !l.trim().is_empty()
+                && let Some(event) = stderr_output(stderr_shown.fetch_add(1, Ordering::SeqCst), l)
+            {
+                let _ = tx_err.send(event);
             }
         })
         .remediation(format!("Install {}, or choose its program in Settings → AI.", display_for(&agent)));
@@ -1847,6 +1864,25 @@ impl Drop for CliConversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long stack on stderr (ZCode prints one per failure) shows its start and one note, not
+    /// every line, so the feed stays readable.
+    #[test]
+    fn a_turns_stderr_shows_its_start_and_one_note_in_the_feed() {
+        let lines: Vec<String> = (0..STDERR_LINES_SHOWN * 3).map(|i| format!("    at frame {i}")).collect();
+        let shown: Vec<String> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(n, l)| match stderr_output(n, l) {
+                Some(AgentEvent::Output { text }) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(shown.len() < lines.len(), "the feed keeps fewer lines than were printed");
+        assert_eq!(shown.first(), lines.first(), "the start is kept as printed");
+        let last = shown.last().unwrap();
+        assert!(!lines.contains(last), "the last line shown is the note, not a dropped line");
+    }
 
     /// #721: Codex's desktop app keeps its CLI in `bin/<build>/codex.exe` and moves it on every
     /// update; a backend set to the old path kept failing on a file that was gone.

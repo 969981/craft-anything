@@ -315,7 +315,19 @@ fn download_with_agent(
         return Err(status_error(status, url));
     }
     let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok());
-    let mut reader = resp.into_body().into_reader().take(max_bytes + 1);
+    copy_body(&mut resp.into_body().into_reader(), sink, max_bytes, total, cancel, progress)
+}
+
+/// Copy a download's body into `sink`, up to `max_bytes`, checking `cancel` between chunks.
+fn copy_body(
+    body: &mut dyn Read,
+    sink: &mut dyn Write,
+    max_bytes: u64,
+    total: Option<u64>,
+    cancel: Option<&Cancel>,
+    progress: &dyn Fn(u64, Option<u64>),
+) -> Result<u64, ToolError> {
+    let mut reader = body.take(max_bytes + 1);
     let mut got = 0u64;
     let mut chunk = vec![0u8; 256 * 1024];
     progress(0, total);
@@ -648,6 +660,26 @@ mod tests {
             assert!(!advice(s).contains("pinned URL"), "{s}");
         }
         assert_eq!(status_error(504, "https://example.invalid/x").message, "The download server answered 504 for https://example.invalid/x.");
+    }
+
+    #[test]
+    fn a_body_read_cut_short_is_read_again() {
+        // Three bytes, one interrupted read, then three more: as ureq passes it on (review of #2712).
+        struct Cut(u8);
+        impl Read for Cut {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => (&b"abc"[..]).read(buf),
+                    2 => Err(std::io::ErrorKind::Interrupted.into()),
+                    3 => (&b"def"[..]).read(buf),
+                    _ => Ok(0),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let got = copy_body(&mut Cut(0), &mut out, 4096, Some(6), None, &|_, _| {}).unwrap();
+        assert_eq!((got, out.as_slice()), (6, &b"abcdef"[..]));
     }
 
     #[test]

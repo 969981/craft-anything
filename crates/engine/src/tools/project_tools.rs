@@ -393,9 +393,9 @@ fn project_build_finish(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     let p: FinishParams = parse_params(params)?;
     let mut ws = open(&p.project)?;
     ws.set_status(Status::Ready, CALLED_DONE)?;
-    let mut items = feed::load(&ws);
+    let mut items = feed::load_for_write(&ws);
     items.push(feed::FeedItem::Step { step: Step::Done, text: CALLED_DONE.into() });
-    feed::save(&ws.root, &items)?;
+    feed::save(&ws.root, &mut items)?;
     Ok(ToolOutput::Value(json!({"project": ws.root, "status": ws.manifest.status})))
 }
 
@@ -630,7 +630,7 @@ fn project_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErro
 fn project_show(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: ShowParams = parse_params(params)?;
     let ws = open(&p.project)?;
-    let items = feed::load(&ws);
+    let items = feed::for_display(&ws);
     let limit = p.limit.unwrap_or(MAX_ITEMS).clamp(1, MAX_ITEMS);
     let offset = p.offset.unwrap_or_else(|| items.len().saturating_sub(limit)).min(items.len());
     let page: Vec<&feed::FeedItem> = items.iter().skip(offset).take(limit).collect();
@@ -648,11 +648,6 @@ fn project_inbox_answer(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     let p: AnswerParams = parse_params(params)?;
     let ws = open(&p.project)?;
     let inbox = Inbox::new(ws.inbox_dir());
-    // Taken before it's answered: the session that asked may read and remove it right after.
-    let Some(question) = inbox.pending().into_iter().find(|r| r.id == p.id) else {
-        return Err(ToolError::new(ErrorCode::NotFound, format!("No question {} is waiting in this project.", p.id))
-            .with_remediation("Use project_show to see the questions still waiting."));
-    };
     let answer = Answer { choice: p.choice, text: p.text, allow: p.allow, always: p.always };
     let shown = match answer.allow {
         Some(true) if answer.always => "Always allowed".to_string(),
@@ -660,11 +655,7 @@ fn project_inbox_answer(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         Some(false) => "Not allowed".to_string(),
         None => answer.as_text(),
     };
-    inbox.answer(&p.id, &answer)?;
-    // Into the saved conversation; a running build keeps answers it finds there when it saves.
-    if let Err(e) = feed::record_answer(&ws, &question, &shown) {
-        log::warn!("answer not added to the conversation: {}", e.message);
-    }
+    inbox.answer_recorded(&ws, &p.id, &answer, &shown)?;
     Ok(ToolOutput::Value(json!({"answered": p.id, "shown": shown})))
 }
 
@@ -866,11 +857,13 @@ mod tests {
     /// it folded anything.
     #[test]
     fn a_plan_is_folded_by_its_tool_and_says_whether_it_did() {
-        use crate::feed::{FeedItem, PlanStep, UserItem, save, visible_plan};
+        use crate::feed::{FeedItem, PlanStep, load_for_write, save, visible_plan};
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Game", "A game", TargetRef::None).unwrap();
         let steps = vec![PlanStep { text: "Lay out".into(), doing: "Laying out".into(), status: crate::feed::PlanStatus::Todo }];
-        save(&ws.root, &[FeedItem::User(UserItem::Text("A game".into())), FeedItem::Plan(steps)]).unwrap();
+        let mut items = load_for_write(&ws);
+        items.push(FeedItem::Plan(steps));
+        save(&ws.root, &mut items).unwrap();
         let e = Engine::new(crate::testing::session());
         let fold = || e.call("project_plan_fold", json!({"project": ws.root}), CallOptions::new(Caller::Cli)).map(|o| o.to_json()["result"]["folded"].clone());
         assert_eq!(fold().unwrap(), true);

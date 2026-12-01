@@ -122,6 +122,7 @@ mod tests {
         assert!(registry.for_agent("mcode").ids().contains(&"minimax-code"), "the program's name finds it too");
         assert!(adapter.requires_acp() && !adapter.plain_fallback() && adapter.answers_questions());
         assert_eq!(super::super::acp::acp_args("minimax-code"), Some(&["acp"][..]));
+        assert_eq!(super::super::acp::acp_args("mcode"), Some(&["acp"][..]), "a backend saved as `mcode` starts over ACP too");
         // The model goes by session option, never as a flag before `acp`.
         assert!(super::super::acp::model_args("minimax-code", Some("m:minimax:MiniMax-M3:v:")).is_empty());
         assert_eq!(super::super::program_for("minimax-code"), "mcode");

@@ -13,6 +13,7 @@
 use craft_anything_evidence::{ErrorCode, ToolError};
 use craft_anything_platform::fs::write_atomic;
 use craft_anything_platform::process::Cancel;
+use craft_anything_platform::retry;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -308,15 +309,7 @@ fn download_with_agent(
     progress: &dyn Fn(u64, Option<u64>),
     agent: &ureq::Agent,
 ) -> Result<u64, ToolError> {
-    let resp = agent.get(url).call().map_err(|e| {
-        if matches!(e, ureq::Error::RequireHttpsOnly(_)) {
-            // This error contains the redirect URI, which can carry a signed query or credentials.
-            return ToolError::new(ErrorCode::EngineMissing, "The engine download redirected to HTTP and was refused.")
-                .with_remediation("The download source must keep every redirect on HTTPS.");
-        }
-        let code = if matches!(e, ureq::Error::Timeout(_)) { ErrorCode::TimedOut } else { ErrorCode::EngineMissing };
-        ToolError::new(code, format!("Couldn't download {url}: {e}")).with_remediation("Check your internet connection and try again.")
-    })?;
+    let resp = agent.get(url).call().map_err(|e| call_error(url, e))?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(status_error(status, url));
@@ -330,7 +323,11 @@ fn download_with_agent(
         if cancel.is_some_and(|c| c()) {
             return Err(ToolError::cancelled());
         }
-        let n = reader.read(&mut chunk).map_err(|e| ToolError::new(ErrorCode::EngineMissing, format!("The download broke off: {e}")))?;
+        let n = match reader.read(&mut chunk) {
+            // A signal on this computer cut the read short; nothing was lost, so read again.
+            Err(e) if retry::interrupted(&e) => continue,
+            r => r.map_err(|e| ToolError::new(ErrorCode::EngineMissing, format!("The download broke off: {e}")))?,
+        };
         if n == 0 {
             break;
         }
@@ -343,6 +340,24 @@ fn download_with_agent(
         progress(got, total);
     }
     Ok(got)
+}
+
+/// A download request that got no answer, and what the person can do about it.
+fn call_error(url: &str, e: ureq::Error) -> ToolError {
+    match &e {
+        // This error contains the redirect URI, which can carry a signed query or credentials.
+        ureq::Error::RequireHttpsOnly(_) => ToolError::new(ErrorCode::EngineMissing, "The engine download redirected to HTTP and was refused.")
+            .with_remediation("The download source must keep every redirect on HTTPS."),
+        // A signal on this computer (a child process ending elsewhere) says nothing about the connection.
+        ureq::Error::Io(io) if retry::interrupted(io) => {
+            ToolError::new(ErrorCode::ProgramFailed, format!("The download of {url} was interrupted on this computer: {e}"))
+                .with_remediation("Try again: the server and your connection weren't the problem.")
+        }
+        _ => {
+            let code = if matches!(e, ureq::Error::Timeout(_)) { ErrorCode::TimedOut } else { ErrorCode::EngineMissing };
+            ToolError::new(code, format!("Couldn't download {url}: {e}")).with_remediation("Check your internet connection and try again.")
+        }
+    }
 }
 
 /// A download that answered `status`, and what the person can do about it. A busy or failing
@@ -633,6 +648,16 @@ mod tests {
             assert!(!advice(s).contains("pinned URL"), "{s}");
         }
         assert_eq!(status_error(504, "https://example.invalid/x").message, "The download server answered 504 for https://example.invalid/x.");
+    }
+
+    #[test]
+    fn an_interrupted_download_does_not_blame_the_connection() {
+        let url = "https://example.invalid/x";
+        let cut = call_error(url, ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::Interrupted)));
+        assert!(cut.message.contains("interrupted"), "{cut:?}");
+        assert!(!cut.remediation.as_deref().unwrap_or_default().contains("internet connection"), "{cut:?}");
+        let refused = call_error(url, ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)));
+        assert!(refused.remediation.as_deref().unwrap_or_default().contains("internet connection"), "{refused:?}");
     }
 
     /// A real install, only where `CRAFT_ANYTHING_TEST_INSTALL` names an engine (it downloads)

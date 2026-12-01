@@ -546,7 +546,9 @@ impl<'a> SqliteDb<'a> {
                     row.values = place_stored_values(std::mem::take(&mut row.values), &generated);
                 }
             }
-            let defaults: Vec<_> = definitions.into_iter().zip(&affinities).map(|((_, rest), affinity)| column_default(rest, *affinity)).collect();
+            // SQLite reads numbers out of quoted defaults differently in a UTF-16 database.
+            let utf16 = self.header.text_encoding.starts_with("utf-16");
+            let defaults: Vec<_> = definitions.into_iter().zip(&affinities).map(|((_, rest), affinity)| column_default(rest, *affinity, utf16)).collect();
             let mut unsupported = vec![false; defaults.len()];
             for row in &mut page {
                 for (((value, supported), disclosed), is_virtual) in defaults.iter().zip(&mut unsupported).zip(&generated).skip(row.values.len()) {
@@ -1416,15 +1418,15 @@ fn sql_tokens(mut sql: &str) -> Vec<&str> {
 }
 
 /// Missing trailing fields use literal defaults, read with the column's affinity; expressions
-/// remain explicitly unknown.
-fn column_default(rest: &str, affinity: Affinity) -> (CellValue, bool) {
+/// remain explicitly unknown. `utf16` is whether the database stores text as UTF-16.
+fn column_default(rest: &str, affinity: Affinity, utf16: bool) -> (CellValue, bool) {
     let tokens = sql_tokens(rest);
     let mut depth = 0usize;
     for (i, token) in tokens.iter().enumerate() {
         if depth == 0 && token.eq_ignore_ascii_case("DEFAULT") {
             return tokens
                 .get(i.saturating_add(1)..)
-                .and_then(|literal| literal_default(literal, affinity))
+                .and_then(|literal| literal_default(literal, affinity, utf16))
                 .map(|v| (v, true))
                 .unwrap_or((CellValue::Null, false));
         }
@@ -1443,16 +1445,16 @@ fn column_default(rest: &str, affinity: Affinity) -> (CellValue, bool) {
 /// reads a number as text; a NUMERIC or REAL column reads
 /// text that is a number as that number (a REAL column then turns a whole number into a REAL, as
 /// it does for stored values); a BLOB column, or one with no type, keeps the literal's own type.
-fn literal_default(tokens: &[&str], affinity: Affinity) -> Option<CellValue> {
-    literal_value(tokens, affinity, true)
+fn literal_default(tokens: &[&str], affinity: Affinity, utf16: bool) -> Option<CellValue> {
+    literal_value(tokens, affinity, true, utf16)
 }
 
 /// A top-level `DEFAULT` value, or one inside its parentheses. Bare and double-quoted words are
 /// string constants only at the top level: SQLite rejects `(abc)` and `("abc")` as not constant.
-fn literal_value(tokens: &[&str], affinity: Affinity, allow_words: bool) -> Option<CellValue> {
+fn literal_value(tokens: &[&str], affinity: Affinity, allow_words: bool, utf16: bool) -> Option<CellValue> {
     let token = *tokens.first()?;
     if token == "(" {
-        return parenthesized_literal(tokens, affinity);
+        return parenthesized_literal(tokens, affinity, utf16);
     }
     if token.eq_ignore_ascii_case("NULL") {
         return Some(CellValue::Null);
@@ -1504,13 +1506,13 @@ fn literal_value(tokens: &[&str], affinity: Affinity, allow_words: bool) -> Opti
         let value = *tokens.get(1)?;
         // SQLite drops a unary plus before a literal, so `+X'41'` is still the blob.
         if token == "+" && value.eq_ignore_ascii_case("X") && tokens.get(2).is_some_and(|quoted| quoted.starts_with('\'')) {
-            return literal_value(tokens.get(1..)?, affinity, false);
+            return literal_value(tokens.get(1..)?, affinity, false, utf16);
         }
         if let Some(text) = single_quoted(value) {
             if token == "+" {
                 return text_default(&text, affinity);
             }
-            return signed_quoted_default(&text, affinity);
+            return signed_quoted_default(&text, affinity, utf16);
         }
         if let Some(n) = hex_integer(value) {
             return Some(integer_default(if token == "-" { n.checked_neg()? } else { n }, affinity));
@@ -1597,7 +1599,10 @@ const REAL_AS_INT_LIMIT: f64 = 2_251_799_813_685_248.0;
 /// numeric prefix (`12abc` and `1e3x` are 12 and 1000, and `  -12abc` is -12), or 0 when the
 /// text doesn't start with a number. A prefix written as an integer keeps every digit; any
 /// other keeps SQLite's REAL, except a whole number below 2^51, which becomes an INTEGER.
-fn numeric_prefix(text: &str) -> Number {
+///
+/// In a UTF-16 database SQLite's scan gives up on text holding any character past U+00FF and
+/// keeps only the integer prefix, so `1e3λ` and `1.5λ` read as 1 there (`1e3é` is still 1000).
+fn numeric_prefix(text: &str, utf16: bool) -> Number {
     let bytes = text.as_bytes();
     let mut at = 0usize;
     while bytes.get(at).is_some_and(|b| matches!(*b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')) {
@@ -1607,13 +1612,14 @@ fn numeric_prefix(text: &str) -> Number {
     if bytes.get(at).is_some_and(|b| matches!(*b, b'+' | b'-')) {
         at = at.saturating_add(1);
     }
+    let integer_only = utf16 && text.chars().any(|c| u32::from(c) > 0xFF);
     let mut digits = 0usize;
     let mut integer = true;
     while bytes.get(at).is_some_and(u8::is_ascii_digit) {
         at = at.saturating_add(1);
         digits = digits.saturating_add(1);
     }
-    if bytes.get(at) == Some(&b'.') {
+    if !integer_only && bytes.get(at) == Some(&b'.') {
         integer = false;
         at = at.saturating_add(1);
         while bytes.get(at).is_some_and(u8::is_ascii_digit) {
@@ -1625,7 +1631,7 @@ fn numeric_prefix(text: &str) -> Number {
         return Number::Integer(0);
     }
     // An exponent counts only when a digit follows it, so `1e` and `12e+` stop at the mantissa.
-    if bytes.get(at).is_some_and(|b| matches!(*b, b'e' | b'E')) {
+    if !integer_only && bytes.get(at).is_some_and(|b| matches!(*b, b'e' | b'E')) {
         let mut end = at.saturating_add(1);
         if bytes.get(end).is_some_and(|b| matches!(*b, b'+' | b'-')) {
             end = end.saturating_add(1);
@@ -1653,8 +1659,8 @@ fn numeric_prefix(text: &str) -> Number {
 /// A `-'…'` default: SQLite negates the number its unary minus reads from the quoted text (see
 /// [`numeric_prefix`]) and then reads it with the column's affinity, so `-'12abc'` is -12 in an
 /// INTEGER column and '0' for `-''`. Text that reads as infinity stays unsupported.
-fn signed_quoted_default(text: &str, affinity: Affinity) -> Option<CellValue> {
-    let negated = match numeric_prefix(text) {
+fn signed_quoted_default(text: &str, affinity: Affinity, utf16: bool) -> Option<CellValue> {
+    let negated = match numeric_prefix(text, utf16) {
         Number::Integer(n) => n.checked_neg().map_or(Number::Real(-(n as f64)), Number::Integer),
         Number::Real(real) => Number::Real(-real),
     };
@@ -1821,7 +1827,7 @@ fn hex_integer(token: &str) -> Option<i64> {
 
 /// A single literal wrapped in one pair of parentheses, such as `(5)` or `('text')`. A
 /// parenthesized expression (`(5 + 1)`, `(lower('A'))`) stays unknown, as do nested parentheses.
-fn parenthesized_literal(tokens: &[&str], affinity: Affinity) -> Option<CellValue> {
+fn parenthesized_literal(tokens: &[&str], affinity: Affinity, utf16: bool) -> Option<CellValue> {
     let mut depth = 0usize;
     let mut close = None;
     for (i, token) in tokens.iter().enumerate() {
@@ -1839,8 +1845,8 @@ fn parenthesized_literal(tokens: &[&str], affinity: Affinity) -> Option<CellValu
     }
     let inside = tokens.get(1..close?)?;
     match inside {
-        [one] => literal_value(&[*one], affinity, false),
-        [sign, _] if matches!(*sign, "+" | "-") || (*sign).eq_ignore_ascii_case("X") => literal_value(inside, affinity, false),
+        [one] => literal_value(&[*one], affinity, false, utf16),
+        [sign, _] if matches!(*sign, "+" | "-") || (*sign).eq_ignore_ascii_case("X") => literal_value(inside, affinity, false, utf16),
         _ => None,
     }
 }
@@ -2252,7 +2258,7 @@ mod tests {
             short_record_case(declaration, vec![CellValue::Null], true);
         }
         assert_eq!(blob_value(&[0, 255], 2), CellValue::Blob { len: 2, sha256_prefix: "06eb7d6a69ee19e5".into() });
-        assert_eq!(literal_default(&sql_tokens("x''"), Affinity::Blob), Some(blob_value(&[], 0)));
+        assert_eq!(literal_default(&sql_tokens("x''"), Affinity::Blob, false), Some(blob_value(&[], 0)));
     }
 
     #[test]
@@ -2961,6 +2967,34 @@ mod tests {
         ] {
             short_record_case(declaration, vec![value], false);
         }
+    }
+
+    /// In a UTF-16 database SQLite's numeric scan of `-'…'` text holding a character past U+00FF
+    /// keeps only the integer prefix (SQLite 3.45.3, 3.50.4 and 3.54.1, UTF-16LE and UTF-16BE).
+    #[test]
+    fn signed_quoted_defaults_in_utf16_stop_at_the_integer_prefix_for_wide_text() {
+        for (text, utf8, utf16) in [
+            ("1e3\u{3bb}", CellValue::Int(-1000), CellValue::Int(-1)),
+            ("1.5\u{3bb}", CellValue::Real(-1.5), CellValue::Int(-1)),
+            ("1e3 \u{3bb}", CellValue::Int(-1000), CellValue::Int(-1)),
+            ("1.5e2\u{4e00}", CellValue::Int(-150), CellValue::Int(-1)),
+            ("1e3\u{1f600}", CellValue::Int(-1000), CellValue::Int(-1)),
+            ("-5.5\u{3bb}", CellValue::Real(5.5), CellValue::Int(5)),
+            ("99999999999999999999\u{3bb}", CellValue::Real(-1e20), CellValue::Real(-1e20)),
+            // U+00E9 is a single byte wide in the scan's terms, so the number is read in full.
+            ("1e3\u{e9}", CellValue::Int(-1000), CellValue::Int(-1000)),
+            ("12\u{3bb}", CellValue::Int(-12), CellValue::Int(-12)),
+            ("\u{3bb}12", CellValue::Int(0), CellValue::Int(0)),
+        ] {
+            let quoted = format!("'{text}'");
+            let tokens = ["-", quoted.as_str()];
+            assert_eq!(literal_default(&tokens, Affinity::Blob, false), Some(utf8), "{text:?} in UTF-8");
+            assert_eq!(literal_default(&tokens, Affinity::Blob, true), Some(utf16), "{text:?} in UTF-16");
+        }
+        let tokens = ["-", "'1e3\u{3bb}'"];
+        assert_eq!(literal_default(&tokens, Affinity::Text, true), Some(text("-1")));
+        assert_eq!(literal_default(&tokens, Affinity::Real, true), Some(CellValue::Real(-1.0)));
+        assert_eq!(literal_default(&tokens, Affinity::Numeric, true), Some(CellValue::Int(-1)));
     }
 
     /// Hex and parenthesized literals take the column's affinity too (SQLite 3.51 readings).

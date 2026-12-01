@@ -3002,7 +3002,7 @@ mod tests {
             app.take_finished_jobs();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(runs.started(), [replacement.root.clone()], "only the replacement's own check releases its Send");
+        assert_eq!(runs.started(), std::slice::from_ref(&replacement.root), "only the replacement's own check releases its Send");
         assert_eq!(std::fs::read(replacement.root.join("attachments/picture-1.png")).unwrap(), b"new picture");
     }
 
@@ -3077,7 +3077,7 @@ mod tests {
                 app.open_workspace(Workspace::open(&ws.root).unwrap());
                 assert_eq!(app.state.project_input, "Newer draft", "reopening the same identity also keeps its newer draft");
                 app.send_message();
-                assert_eq!(runs.started(), [ws.root.clone()], "only the newer request is sent");
+                assert_eq!(runs.started(), std::slice::from_ref(&ws.root), "only the newer request is sent");
                 assert!(app.state.feed.iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Newer draft")));
             }
             assert_eq!(app.state.project_input, "Please keep this request", "the failed request remains available to retry");

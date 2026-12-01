@@ -641,6 +641,9 @@ struct Shared {
     core: AcpCore,
     stdin: Option<ChildStdin>,
     stderr: VecDeque<String>,
+    /// Non-empty stderr lines this turn has shown in the feed; one process serves the whole chat,
+    /// so each prompt starts the count again.
+    stderr_shown: usize,
     approver: Option<Approver>,
 }
 
@@ -877,7 +880,7 @@ impl AcpConversation {
         if self.approver.is_some() {
             core = core.deciding();
         }
-        *self.lock() = Some(Shared { core, stdin: None, stderr: VecDeque::new(), approver: self.approver.clone() });
+        *self.lock() = Some(Shared { core, stdin: None, stderr: VecDeque::new(), stderr_shown: 0, approver: self.approver.clone() });
         let (shared, tx, busy) = (self.shared.clone(), self.tx.clone(), self.busy.clone());
         let shared_err = self.shared.clone();
         let tx_err = tx.clone();
@@ -901,15 +904,21 @@ impl AcpConversation {
                 }
             })
             .on_stderr_line(move |l| {
-                if !l.trim().is_empty() {
-                    let _ = tx_err.send(AgentEvent::Output { text: l.to_string() });
-                }
                 let mut g = shared_err.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut shown = None;
                 if let Some(s) = g.as_mut() {
                     if s.stderr.len() >= 20 {
                         s.stderr.pop_front();
                     }
                     s.stderr.push_back(l.to_string());
+                    if !l.trim().is_empty() {
+                        shown = super::stderr_output(s.stderr_shown, l);
+                        s.stderr_shown = s.stderr_shown.saturating_add(1);
+                    }
+                }
+                drop(g);
+                if let Some(event) = shown {
+                    let _ = tx_err.send(event);
                 }
             })
             .label(name.clone())
@@ -944,6 +953,9 @@ impl AcpConversation {
             return;
         }
         self.failure = None;
+        if let Some(s) = self.lock().as_mut() {
+            s.stderr_shown = 0;
+        }
         let running = self.proc.as_mut().is_some_and(|p| !p.is_finished());
         if !running {
             let _ = self.tx.send(AgentEvent::Status { text: format!("Starting {}…", display_for(&self.agent)) });
@@ -1364,6 +1376,59 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt
         for recovery in ["missing", "unsupported"] {
             assert_eq!(prompt_after_interrupted_acp_turn(recovery), "P:Build the requested blue header.", "{recovery}");
         }
+    }
+
+    /// One ACP process serves the whole chat: each turn's long stderr shows its start and a note,
+    /// not every line, and the next turn's stderr is shown again rather than counted with the last.
+    #[cfg(unix)]
+    #[test]
+    fn each_acp_turn_shows_the_start_of_its_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("acp-agent");
+        let script = r#"#!/bin/sh
+IFS= read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+IFS= read -r new
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}'
+for turn in 1 2; do
+    IFS= read -r prompt
+    i=0
+    while [ $i -lt "$1" ]; do echo "turn$turn line $i" >&2; i=$((i+1)); done
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' $((turn+2))
+done
+"#;
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let printed = super::super::STDERR_LINES_SHOWN * 3;
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mut c = AcpConversation::new("Scripted ACP", "gemini-cli", program.display().to_string(), vec![printed.to_string()], dir.path().into(), mcp, None);
+        let finish = |c: &mut AcpConversation| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut all = Vec::new();
+            while !all.iter().any(|e| matches!(e, AgentEvent::TurnDone { .. })) {
+                assert!(std::time::Instant::now() < deadline, "no TurnDone");
+                all.extend(c.poll());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            all
+        };
+        let mut shown = Vec::new();
+        for message in ["first", "second"] {
+            c.send(message);
+            shown.extend(finish(&mut c).into_iter().filter_map(|e| match e {
+                AgentEvent::Output { text } => Some(text),
+                _ => None,
+            }));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !shown.iter().any(|t| t.starts_with("turn2")) && std::time::Instant::now() < deadline {
+            shown.extend(c.poll().into_iter().filter_map(|e| if let AgentEvent::Output { text } = e { Some(text) } else { None }));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(shown.len() < 2 * printed, "the feed keeps fewer lines than were printed");
+        assert!(shown.iter().any(|t| t.starts_with("turn1")), "the first turn's start is shown");
+        assert!(shown.iter().any(|t| t.starts_with("turn2")), "the second turn's stderr is shown again, not counted with the first");
     }
 
     #[cfg(unix)]

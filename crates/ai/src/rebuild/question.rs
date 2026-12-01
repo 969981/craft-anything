@@ -164,7 +164,7 @@ pub fn ask(
         // Forgotten, so later questions don't ask for it again. Not saving it isn't worth failing
         // the question over: the next build finds it missing too, forgets it and says so.
         if let Some(lost) = ws.manifest.agent_session.as_deref() {
-            let _ = forget_lost_session(&ws, lost);
+            let _ = forget_lost_session(ws, lost);
         }
         from = AnsweredFrom::TheFiles;
         builder_before = None;

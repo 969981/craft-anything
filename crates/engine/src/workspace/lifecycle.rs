@@ -686,8 +686,8 @@ mod tests {
             let (sent, received) = mpsc::channel();
             let (inbox, id) = (&inbox, &id);
             scope.spawn(move || {
-                let cancelled = inbox.try_wait(&id, Duration::from_secs(30), &|| true).unwrap_err();
-                let expired = inbox.try_wait(&id, Duration::from_millis(25), &|| false).unwrap_err();
+                let cancelled = inbox.try_wait(id, Duration::from_secs(30), &|| true).unwrap_err();
+                let expired = inbox.try_wait(id, Duration::from_millis(25), &|| false).unwrap_err();
                 sent.send((cancelled, expired)).unwrap();
             });
             let outcome = received.recv_timeout(Duration::from_secs(5));

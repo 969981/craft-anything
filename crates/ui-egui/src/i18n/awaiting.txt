@@ -84,6 +84,18 @@ Sending your answer…
 UI scale
 UI scale percentage
 Reset UI scale
+{name} can't be attached: a message takes videos up to 100 MB.
+Attach pictures or videos
+Pictures and videos
+Videos
+Attach pictures or videos (or drop them here; paste pictures)
+The builder gets videos as files, not as pictures of their frames.
+(1 video attached)
+({n} videos attached)
+(1 picture and 1 video attached)
+({n} pictures and 1 video attached)
+(1 picture and {n} videos attached)
+({p} pictures and {v} videos attached)
 Copy this entry
 Longer than shown here: Copy takes all of it.
 Nothing here with these filters.
@@ -134,3 +146,38 @@ the engine store
 a standard install folder
 an unpacked copy
 Ghidra {version}: {path}, from {source}.
+Some searches didn't finish, so something may be missing: {searches}.
+coding agents other than OpenCode
+the server at {address}
+Show AI requests
+{backend} · {n} req/min
+AI without a name
+AI requests
+Requests from this window to API backends. Other apps and other Craft Anything processes aren't included.
+request spacing: at most {n} per minute
+No request is finished yet.
+Model reply
+Summary
+Model list
+Context size lookup
+Connection test
+retry
+{n} s
+unknown
+none
+Held {held} · first data {data} · first text {text} · total {total}
+Success
+Stopped
+HTTP 429: the service refused the request. The cause can be your request rate or high demand.
+{result} (HTTP {status})
+Error
+Tokens: {input} in, {output} out
+Retry time from the service: {n} s
+held {n} s
+429, retry in {n} s
+retry in {n} s
+no reply {n} s
+{backend}: HTTP 429. Craft Anything will send the request again.
+{backend}: Craft Anything will send the request again.
+{backend}: new HTTP 429 refusal of the request sent at {time}
+Export the observed API as OpenAPI

@@ -685,17 +685,19 @@ impl CraftApp {
             PictureTarget::Make => self.pending_make_checks += 1,
             PictureTarget::Project(_) => {}
         }
+        // Only a message takes videos; pictures of the original are pictures only.
+        let videos = matches!(target, PictureTarget::Attach(_));
         self.jobs.spawn(tr("Add pictures"), false, move |_| {
-            let refused = oversized_picture_name(&files);
+            let refused = oversized_name(&files, videos);
             Ok(Done::PicturesChecked { files, refused, target })
         });
     }
 
-    /// Add pictures that already passed the worker check to the project prompt box.
+    /// Add pictures and videos that already passed the worker check to the project prompt box.
     fn attach_checked(&mut self, files: Vec<PathBuf>) {
         let list = &mut self.state.project_attachments;
         for f in files {
-            if craft_anything_engine::workspace::is_picture(&f) && !list.contains(&f) {
+            if craft_anything_engine::workspace::is_attachment(&f) && !list.contains(&f) {
                 list.push(f);
             }
         }
@@ -722,9 +724,13 @@ impl CraftApp {
         }
     }
 
-    /// Show the same refusal paste uses.
+    /// Show the same refusal paste uses, or a video's own limit.
     fn show_picture_refused(&mut self, name: &str) {
-        self.toast(trf("{name} can't be attached: a message takes pictures up to 20 MB.", &[("name", name)]), true);
+        if craft_anything_engine::workspace::is_video(Path::new(name)) {
+            self.toast(trf("{name} can't be attached: a message takes videos up to 100 MB.", &[("name", name)]), true);
+        } else {
+            self.toast(trf("{name} can't be attached: a message takes pictures up to 20 MB.", &[("name", name)]), true);
+        }
     }
 
     /// The worker checked the pictures: refuse them, attach them, keep them for Make, or copy
@@ -867,6 +873,11 @@ impl CraftApp {
         if let Some(t) = self.previews.get(path) {
             return if let Thumb::Ready(t) = t { Some(t.clone()) } else { None };
         }
+        // A video has no picture to show (nothing here decodes video): its chip shows its name.
+        if !craft_anything_engine::workspace::is_picture(path) {
+            self.previews.insert(path.to_path_buf(), Thumb::Missing);
+            return None;
+        }
         self.previews.insert(path.to_path_buf(), Thumb::Loading);
         let (p, ctx) = (path.to_path_buf(), ctx.clone());
         self.jobs.spawn(tr("Load a picture"), false, move |_| {
@@ -920,6 +931,8 @@ fn plan(feed: &[FeedItem]) -> Option<&[PlanStep]> {
 /// the plan to another height (#826), and the least they can be dragged to.
 const PLAN_HEIGHT: f32 = 240.0;
 const PLAN_MIN: f32 = 48.0;
+/// Where the height the plan's steps were shown at is kept between frames.
+const PLAN_SHOWN: &str = "plan-steps-shown";
 
 /// The divider between the feed and the plan. Dragging it (or Up and Down while it has focus)
 /// sets how tall the plan's steps are, kept across restarts; a double-click goes back to the usual
@@ -941,7 +954,11 @@ fn plan_divider(ui: &mut Ui, t: &Tokens, height: &mut Option<f32>, shown: f32) {
         *height = None;
     } else if by != 0.0 {
         let most = (ui.ctx().content_rect().height() * 0.6).max(PLAN_MIN);
-        *height = Some((height.unwrap_or(shown) + by).clamp(PLAN_MIN, most));
+        // Shrinking starts from the height shown, since a small window may cap a taller saved
+        // one (#2597); growing keeps that saved height for when the window grows.
+        let from = height.unwrap_or(shown);
+        let from = if by < 0.0 { from.min(shown) } else { from };
+        *height = Some((from + by).clamp(PLAN_MIN, most));
     }
 }
 
@@ -1048,7 +1065,8 @@ impl Facts {
             program: craft_anything_engine::outputs::launch_in(&dir, godot, cargo).is_some(),
             references: ws.references().len(),
             // Summed from +0.0: an empty f64 `sum()` is -0.0, shown as "$-0.00".
-            assets: (a.len(), a.iter().fold(0.0, |s, x| s + x.cost_usd)),
+            // A failed generation that may have been charged has a cost but no file.
+            assets: (a.iter().filter(|x| !x.file.is_empty()).count(), a.iter().fold(0.0, |s, x| s + x.cost_usd)),
             open_questions: craft_anything_ai::rebuild::self_check::open_questions(ws).into_iter().map(|u| u.question).collect(),
         }
     }
@@ -1154,7 +1172,7 @@ fn asset_line(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     ui.add_space(theme::space::SM);
     crate::engine_ui::assets_toggle(app, ui, ws.manifest.generate_assets);
     let (n, spent) = app.facts.assets;
-    if !ws.manifest.generate_assets && n == 0 {
+    if !ws.manifest.generate_assets && n == 0 && spent <= 0.0 {
         return;
     }
     ui.add_space(theme::space::SM);
@@ -1221,6 +1239,10 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // Pinned plans, picture tiles and controls share the same height as the draft. Use
         // their measured height so a draft cannot grow into space they already occupy.
         let text_limit = room_for_feed_and_composer - min_feed - (comp_h - text_h);
+        // A pinned plan's steps get what's left after everything else, so in a small window they
+        // scroll instead of pushing the prompt box's controls out of sight.
+        let plan_shown = ui.data(|d| d.get_temp::<f32>(egui::Id::new(PLAN_SHOWN))).unwrap_or(PLAN_HEIGHT);
+        let limits = Room { pane: available, text: text_limit, plan: (room_for_feed_and_composer - min_feed - (comp_h - plan_shown)).max(0.0) };
         let feed_h = (room_for_feed_and_composer - comp_h).max(min_feed);
         let rest = Vec2::new(width, feed_h);
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -1247,7 +1269,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let r = egui::ScrollArea::vertical().id_salt("project-composer").min_scrolled_height(0.0).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                ui.vertical(|ui| composer(app, ui, max_w, &t, waiting.last(), available, text_limit)).inner
+                ui.vertical(|ui| composer(app, ui, max_w, &t, waiting.last(), &limits)).inner
             })
             .inner
         });
@@ -2210,17 +2232,25 @@ fn waiting_notes(app: &mut CraftApp, ui: &mut Ui, waiting: &[Note], t: &Tokens) 
     }
 }
 
-fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waiting: Option<&Note>, pane_height: f32, text_limit: f32) -> f32 {
+/// The heights the composer has to fit in: the pane's, and the most its draft and its pinned
+/// plan's steps may take.
+struct Room {
+    pane: f32,
+    text: f32,
+    plan: f32,
+}
+
+fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waiting: Option<&Note>, room: &Room) -> f32 {
     let running = app.running();
     if let Some(steps) = plan(&app.state.feed).filter(|p| running || p.iter().any(|s| s.status != PlanStatus::Done)) {
         let began = app.open_run().filter(|_| running).map(RebuildRun::started);
         let mut fold = false;
-        let shown_id = egui::Id::new("plan-steps-shown");
+        let shown_id = egui::Id::new(PLAN_SHOWN);
         let mut height = app.state.plan_height;
         ui.allocate_ui(Vec2::new(width, 0.0), |ui| {
             let shown = ui.data(|d| d.get_temp::<f32>(shown_id)).unwrap_or(PLAN_HEIGHT);
             plan_divider(ui, t, &mut height, shown);
-            fold = checklist(ui, steps, t, began, !running, height.unwrap_or(PLAN_HEIGHT), shown_id);
+            fold = checklist(ui, steps, t, began, !running, height.unwrap_or(PLAN_HEIGHT).min(room.plan), shown_id);
         });
         app.state.plan_height = height;
         if fold {
@@ -2277,6 +2307,9 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
             let asked = app.workspace.as_ref().and_then(|w| app.asked.get(&w.root)).map_or(&[][..], Vec::as_slice);
             crate::just_ask::prompts(&app.state.feed, asked)
         };
+        // Looked up here so the check of shown strings (`cargo xtask i18n-coverage`) sees it;
+        // the paperclip button looks it up again, which leaves a translated tooltip as it is.
+        let attach_tip = tr("Attach pictures or videos (or drop them here; paste pictures)");
         let out = prompt_box::show(
             ui,
             &mut app.state.project_input,
@@ -2285,9 +2318,9 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
                 name: "Ask for a change",
                 hint,
                 min_rows: 2,
-                viewport_height: prompt_box::ViewportHeight::Pane(pane_height),
-                text_height_limit: Some(text_limit),
-                attach: Some("Attach pictures (or drop or paste them here)"),
+                viewport_height: prompt_box::ViewportHeight::Pane(room.pane),
+                text_height_limit: Some(room.text),
+                attach: Some(&attach_tip),
                 previews: &previews,
                 // The one way to pause (Continue picks up where it stopped).
                 stop_button: running.then_some("Pause"),
@@ -2463,11 +2496,13 @@ pub enum PictureTarget {
     Project(PathBuf),
 }
 
-/// The first picture over 20 MB, by display name. Reads file sizes, so run it on a worker.
-fn oversized_picture_name(files: &[PathBuf]) -> Option<String> {
+/// The first picture over 20 MB (or, with `videos`, video over 100 MB), by display name. Reads
+/// file sizes, so run it on a worker.
+fn oversized_name(files: &[PathBuf], videos: bool) -> Option<String> {
+    use craft_anything_engine::workspace::{attachment_too_large, picture_too_large};
     files
         .iter()
-        .find(|f| craft_anything_engine::workspace::picture_too_large(f))
+        .find(|f| if videos { attachment_too_large(f) } else { picture_too_large(f) })
         .map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string()))
 }
 
@@ -2479,8 +2514,8 @@ pub struct Draft {
 }
 
 impl CraftApp {
-    /// Pictures for the next message on the open project (pictures only, once each). The size
-    /// check runs on a worker.
+    /// Pictures and videos for the next message on the open project (once each). The size check
+    /// runs on a worker.
     pub fn attach(&mut self, files: Vec<PathBuf>) {
         if !files.is_empty() {
             let root = self.workspace.as_ref().map(|w| w.root.clone());
@@ -2531,7 +2566,7 @@ impl CraftApp {
                 if files.is_empty() {
                     return Err(tr("There's no picture on the clipboard to paste."));
                 }
-                let refused = oversized_picture_name(&files);
+                let refused = oversized_name(&files, false);
                 Ok(Done::Pasted { project, files, refused })
             });
             // A message sent before the picture is in waits for it (`send_message`).
@@ -2633,8 +2668,8 @@ impl CraftApp {
                 return self.toast(format!("{} {}", tr("Couldn't attach the pictures:"), e), true);
             }
         };
-        let message = prompt_box::with_attachments(&text, &files, &ws.root);
-        let shown = [text.clone(), prompt_box::attached_line(files.len())].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        let message = craft_anything_engine::workspace::with_attachments(&text, &files, &ws.root);
+        let shown = [text.clone(), prompt_box::attached_line(&files)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         match self.open_run() {
             Some(run) if run.is_running() => {
                 // It joins the feed when the builder reads it; until then it can be taken back.
@@ -2880,11 +2915,12 @@ mod tests {
         for fail_start in [false, true] {
             for pictures in [false, true] {
                 let d = tempfile::tempdir().unwrap();
-                let shown = ["Repeat these words".to_string(), prompt_box::attached_line(if pictures { 1 } else { 0 })]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let shown =
+                    ["Repeat these words".to_string(), prompt_box::attached_line(&if pictures { vec![PathBuf::from("reference.png")] } else { Vec::new() })]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
                 let a = Workspace::create(d.path(), "Alpha", &shown, TargetRef::None).unwrap();
                 let b = Workspace::create(d.path(), "Beta", "Make Beta", TargetRef::None).unwrap();
                 let runs = if fail_start { rebuild::StandIns::new().failing("Alpha") } else { rebuild::StandIns::new() };
@@ -3380,6 +3416,47 @@ mod tests {
         assert!(app.state.project_input.is_empty() && app.state.project_attachments.is_empty(), "the message went");
         assert!(app.jobs.running().any(|j| j.title == "Attach pictures"), "with its picture");
         assert!(app.pasting().is_none(), "a next paste can start");
+    }
+
+    /// A video goes in the project's prompt box under its own limit: one over 100 MB is refused
+    /// by name, one over a picture's 20 MB is attached, and the message goes with it.
+    #[test]
+    fn a_video_is_attached_up_to_100_mb_and_sent_with_the_message() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        let root = ws.root.clone();
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        app.open_workspace(ws);
+        app.state.screen = Screen::Project;
+        let wait = |app: &mut CraftApp, done: &dyn Fn(&CraftApp) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done(app) && std::time::Instant::now() < deadline {
+                app.take_finished_jobs();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let long = d.path().join("long.mov");
+        std::fs::File::create(&long).unwrap().set_len(100 * 1024 * 1024 + 1).unwrap();
+        app.attach(vec![long]);
+        wait(&mut app, &|a| !a.state.toasts.is_empty());
+        assert!(app.state.toasts.iter().any(|(t, error)| *error && t.contains("long.mov") && t.contains("videos up to 100 MB")), "{:?}", app.state.toasts);
+        assert!(app.state.project_attachments.is_empty(), "a refused video isn't attached");
+
+        let clip = d.path().join("bug.mp4");
+        std::fs::File::create(&clip).unwrap().set_len(30 * 1024 * 1024).unwrap();
+        let shot = d.path().join("shot.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\n").unwrap();
+        app.attach(vec![clip.clone(), shot.clone()]);
+        wait(&mut app, &|a| a.state.project_attachments.len() == 2);
+        assert_eq!(app.state.project_attachments, vec![clip, shot], "a 30 MB video is within its limit");
+        app.state.project_input = "It crashes here".into();
+        app.send_message();
+        let sent =
+            |a: &CraftApp| a.state.feed.iter().any(|f| matches!(f, FeedItem::User(t) if t.text() == "It crashes here\n(1 picture and 1 video attached)"));
+        wait(&mut app, &sent);
+        assert!(sent(&app), "{:?}", app.state.feed);
+        assert!(root.join("attachments/video-1.mp4").is_file(), "the video is kept in the project like a picture");
+        assert!(root.join("attachments/picture-1.png").is_file());
     }
 
     /// Checking a Make picture finishes after the person opened a project: it still belongs to the

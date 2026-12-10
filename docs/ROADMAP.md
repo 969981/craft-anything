@@ -363,6 +363,17 @@ only when it's green and a maintainer has fully reviewed it, code as well as wor
 - [x] Limit the decision line above to what was measured (one RX 6900 XT, one driver, one Windows
       build) and say other Radeons and drivers aren't checked (#912 review)
       — claimed: 00xJS, branch docs/r5.2-radeon-idle-scope
+- [x] Let people choose how the window draws without an environment variable (owner's decision
+      on the Radeon line above): Settings › General › "Draw the window with" on Windows
+      (Automatic, DirectX 12, Windows' software renderer, Vulkan, OpenGL; `settings_set renderer
+      gl` without the app). `WGPU_BACKEND` and `CRAFT_ANYTHING_RENDERER` still win; a chosen
+      renderer whose start never opens the window is set aside for the Automatic chain until a
+      start happens with another choice (or the app updates): choosing another and then the
+      failed one again before restarting leaves it set aside. Each start writes what it draws with
+      in its start mark (`starting`), so a failure is blamed on the renderer that start used; a
+      start that can't write it sets the choice aside and doesn't relaunch. The app says which.
+      Unit-tested only, not tried on a real GPU
+      — claimed: Claude, branch feature/r5.2-renderer-choice
 - [x] Without a GPU (a VM over RDP, WARP) every frame cost about 0.3 s on all cores, so moving the
       mouse or clicking kept the CPU at 100% for as long as it lasted: WARP samples a texture about
       ten times slower than it loads one (likely, not confirmed inside WARP: wgpu's DX12 sampler
@@ -517,12 +528,14 @@ Every round spends the person's money or quota. One that can't do anything shoul
       builds don't count against it (their estimates still show in the usage line). It stays
       separate from the asset budget. Nobody's limit changes unseen: see "Choosing the limits"
       below. R2.12's limits per asset type (from #503) now go ahead on this basis
-- [ ] The spending limit: `build_budget_usd` on the project (a manifest version step), a ToolSpec
-      to read and set it (an agent may only lower it, as with the asset budget), and a check
-      before each turn against what API keys were billed. At the limit, a card asks to raise it
-      or stop; under Auto mode the build stops and says why. With a limit set, a turn whose price
-      can't be known, or a key-billed turn that reported no use, stops and asks: it never counts
-      as money left
+- [x] The spending limit: `build_budget_usd` on the project (craft.json version 8; existing
+      projects keep no limit, new ones take `build.spending_limit_usd`, $10 by default), read and
+      set with `project_build_budget` (an agent may only read or lower it; removing it is a raise),
+      and checked before each builder turn against what API keys were billed. At the limit an
+      approval card asks to raise it or stop; under Auto mode the build stops and says why. With
+      a limit set, a key-billed turn with no price or no usage, or an unreadable usage.json,
+      stops and asks: it never counts as money left. Only our own loop on a paid service is
+      key-billed here; a coding agent's cost is an estimate, held by the next line
 - [ ] Hold the limit in each backend: the built-in API loop reserves each request's worst case
       (estimated input plus `max_tokens`, compaction and retries included) in a per-project
       ledger under a file lock (builds run in their own process, #1972), and settles it against
@@ -601,12 +614,15 @@ Every round spends the person's money or quota. One that can't do anything shoul
       Claude Code's ceiling drops from 8 hours to 2, which is announced (see "Choosing the
       limits" below). Agents whose shell we don't run get the feed notice only, and the app says
       so
-- [ ] The command limit: the ceiling feeds `build_command_run`'s clamp (default 10 min becomes
-      20) and Claude Code's `BASH_DEFAULT_TIMEOUT_MS` / `BASH_MAX_TIMEOUT_MS`. A command that
-      times out tells the builder how long it ran, that it may ask for up to the ceiling if the
-      work is real, and that a search of the whole disk, a watcher or a server never ends.
-      `grants.rs` records, for each agent, whether its shell is limited by us, by itself, or not
-      at all
+- [x] The command limit: a ceiling in Settings (`build.command_limit_minutes`, default 120, held
+      to 1-480; set by key with `settings_set`) feeds `build_command_run`'s clamp (default 10 min
+      becomes 20, or the ceiling if lower) and Claude Code's `BASH_DEFAULT_TIMEOUT_MS` /
+      `BASH_MAX_TIMEOUT_MS` (8 hours becomes the ceiling; the background-subagent wait keeps its
+      8 hours). A command that times out tells the builder how long it ran, that it may ask for
+      up to the ceiling if the work is real, and that a search of the whole disk, a watcher or a
+      server never ends
+- [ ] The rest of the command limit: `grants.rs` records, for each agent, whether its shell is
+      limited by us, by itself, or not at all; a per-project value; the Settings › Builds field
 - [ ] **Choosing the limits** (both limits, a default each changes for people already using
       the app):
       the first-run screens get a Limits step after "Who builds" (the spending limit only for an
@@ -1366,6 +1382,9 @@ Owner: maintainers · Status: in progress
 
 ### R2.2 More coding agents
 Owner: open · Status: in progress
+- [x] Show Codex's native checklist snapshots in the existing plan card, preserving completion
+      flags and the saved feed without inventing an active step (#2854).
+      — claimed: dodgydave67, branch bugfix/r2.2-codex-live-checklist
 - [x] Insert a missing YAML server table before an explicit document end marker.
       — claimed: Plastic-time, branch rrfz/bugfix-r2.2-yaml-document-end
 - [x] Find Codex bundled with ChatGPT.app/Codex.app after a macOS Dock launch, and
@@ -2076,6 +2095,10 @@ Owner: maintainers · Status: in progress
       and then writes it, and a save from another process between the two is lost: an agent
       lowering the asset budget could replace a still lower one the person saved in that moment.
       Every writer takes one project file lock for the read and the write (review of #2773)
+- [x] A builder can't save a generated picture or model over Craft Anything's own records or
+      outside app/ through another spelling of a name (a trailing dot or space, `:`, a short name
+      like `NAME~1`), another letter case or a link, nor over a folder; a picture a 3D model is
+      made from can't be read through a link out of the project. Ideas from PR #503
 
 ### R2.9 Everyday use: typing, projects, settings
 Owner: maintainers · Status: in progress
@@ -2335,10 +2358,11 @@ Gaps found while using the app for real projects.
       the window and pushed the feed left; the header title can't wrap in egui, so it's the note's
       first line now, cut at 90 characters, and the full note wraps in the body — claimed: claude,
       branch bugfix/r2.9-feed-text-overflow
-- [ ] **decision** A program started from the CLI (`project_play`) keeps the shell's output pipe
-      open, so the command doesn't return until it closes (#207). Every fix found needs `unsafe` or
-      an unstable API: an exception to rule 9, or a limit we document. Meanwhile a reproducing test
-      marked `#[ignore]` and a line in the CLI docs are welcome
+- [x] A program started from the CLI (`project_play`) kept the shell's output pipe open, so the
+      command didn't return until it closed (#207). On Windows the CLI and the desktop app now
+      clear the inherit flag on their standard handles first thing, in
+      `crates/platform/src/win_handles.rs`, the one module allowed `unsafe`; the reproducing test
+      runs again
 - [x] macOS: the window drew Windows-style controls at the top right, since the app turned off the
       system's title bar (`with_decorations(false)`); it now keeps the system's buttons, frame and
       resize edges under a see-through title bar, which is 32 pt there so the buttons sit centred
@@ -4629,8 +4653,12 @@ Owner: open · Status: in progress
 
 ### R4.1 A macOS CLI that opens
 Owner: maintainers · Status: todo
-- [ ] **decision** A standalone macOS CLI that can carry its ticket, such as a stapled `.pkg`; that
-      needs a Developer ID Installer certificate in the release secrets
+- [x] **decision** A standalone macOS CLI that can carry its ticket, such as a stapled `.pkg`; that
+      needs a Developer ID Installer certificate in the release secrets. Decided: the copy inside
+      the app is the supported macOS command-line tool (the README gives the link to make first,
+      the zip second). A stapled `.pkg` waits for the whole suite, in craft-common-actions
+- [ ] An "Install the command-line tool" action (CLI and app, a registered tool) that makes the
+      link to the copy inside the app in a `bin` folder the person can write to
 
 ---
 

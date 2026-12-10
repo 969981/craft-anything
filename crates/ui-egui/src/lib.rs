@@ -516,6 +516,17 @@ struct FirstFrames {
     done: Box<dyn FnOnce() + Send>,
 }
 
+/// Why the renderer chosen in Settings isn't used this start (Windows; the app's start decides).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RendererSetAside {
+    /// The start before this one used it and never opened its window.
+    JustFailed,
+    /// An earlier start with it never opened its window, and it is still the choice.
+    Failed,
+    /// This start couldn't keep a note of what it drew with, so the choice is set aside.
+    NotRecorded,
+}
+
 pub struct CraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updates: updates::Updates,
@@ -526,6 +537,9 @@ pub struct CraftApp {
     pub settings: Settings,
     /// Run once after the first frames have been drawn and shown (see [`CraftApp::after_first_frames`]).
     first_frames: Option<FirstFrames>,
+    /// The renderer chosen in Settings that this start set aside, as a start with it never opened
+    /// the window (Windows; see [`CraftApp::renderer_choice_set_aside`]).
+    pub(crate) renderer_set_aside: Option<(craft_anything_engine::settings::RendererChoice, RendererSetAside)>,
     /// Write settings to disk (off in tests and snapshots).
     pub persist: bool,
     /// Never open native dialogs (tests and snapshots).
@@ -748,6 +762,7 @@ impl CraftApp {
             state: UiState::default(),
             settings,
             first_frames: None,
+            renderer_set_aside: None,
             persist: true,
             headless: false,
             #[cfg(target_os = "macos")]
@@ -882,6 +897,26 @@ impl CraftApp {
     /// a graphics driver that crashes while presenting does so after that (#74).
     pub fn after_first_frames(&mut self, done: impl FnOnce() + Send + 'static) {
         self.first_frames = Some(FirstFrames { drawn: 0, done: Box::new(done) });
+    }
+
+    /// Windows, at start: the renderer `chosen` in Settings isn't used this start, for `why`, and the
+    /// window draws as Automatic would. Settings says so beside the choice; when it is news (the
+    /// start before this one failed with it, or its mark couldn't be saved) it is also said here.
+    pub fn renderer_choice_set_aside(&mut self, chosen: craft_anything_engine::settings::RendererChoice, why: RendererSetAside) {
+        self.renderer_set_aside = Some((chosen, why));
+        let renderer = tr(chosen.title());
+        let said = match why {
+            RendererSetAside::Failed => return,
+            RendererSetAside::JustFailed => i18n::trf(
+                "The window couldn't open with {renderer}, the renderer chosen in Settings, so Craft Anything draws it as Automatic would until you choose another one in Settings › General and start Craft Anything again.",
+                &[("renderer", &renderer)],
+            ),
+            RendererSetAside::NotRecorded => i18n::trf(
+                "Your choice of {renderer} in Settings was set aside at this start: Craft Anything couldn't save a note beside its settings, which it needs in case the window doesn't open. The window draws as Automatic would until that note can be saved.",
+                &[("renderer", &renderer)],
+            ),
+        };
+        self.toast(said, true);
     }
 
     /// Restore remembered preferences.
@@ -2602,7 +2637,7 @@ impl CraftApp {
         let mut dismiss = None;
         // Where each card keeps room for its close button.
         let mut close_at = Vec::with_capacity(self.state.toasts.len());
-        egui::Area::new(egui::Id::new("toasts"))
+        egui::Area::new(egui::Id::unique("toasts"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, titlebar::HEIGHT + theme::space::SM))
             .interactable(false)
@@ -2647,7 +2682,7 @@ impl CraftApp {
                 }
             });
         for (i, slot) in close_at {
-            egui::Area::new(egui::Id::new(("toast-close", i))).order(egui::Order::Tooltip).fixed_pos(slot.min).show(ctx, |ui| {
+            egui::Area::new(egui::Id::unique(("toast-close", i))).order(egui::Order::Tooltip).fixed_pos(slot.min).show(ctx, |ui| {
                 if icons::button(ui, "x", theme::ControlSize::Small, false, "Dismiss").clicked() {
                     dismiss = Some(i);
                 }
@@ -2667,7 +2702,7 @@ impl CraftApp {
         }
         let t = theme::Tokens::get(ctx);
         let rect = ctx.content_rect();
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
         painter.rect_filled(rect, 0.0, t.shadow);
         let inner = rect.shrink(40.0);
         painter.rect_stroke(inner, t.radius_lg, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);

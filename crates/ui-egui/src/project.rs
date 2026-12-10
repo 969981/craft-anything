@@ -150,20 +150,28 @@ impl CraftApp {
         let own = draft.folder.as_deref().and_then(Path::file_name).filter(|_| draft.mine);
         let name = own.map_or_else(|| suggest_name(&request, &target), |n| n.to_string_lossy().into_owned());
         let (projects_dir, budget, generate) = (self.settings.projects_dir(), self.settings.assets.budget(), game && draft.generate_assets);
+        let build_budget = self.settings.build.spending_limit();
         // The folder, its records and copies of the pictures are written on a worker (a slow or
         // network drive must not freeze the window); `created` starts the build.
         self.creating = Some(self.jobs.spawn(tr("Create the project"), false, move |_| {
             let attached = draft.folder.as_deref().is_some_and(rebuild::project::has_project);
+            // A new project starts with the stack, asset budget, build spending limit and builder
+            // from Make, in its first save; a folder that already held one keeps what the person
+            // set there.
+            let fields = rebuild::project::NewProjectFields {
+                stack: engine.map(|b| b.stack()),
+                budget,
+                build_budget,
+                generate_assets: generate,
+                builder: draft.ai.as_deref(),
+            };
+            let fill = |m: &mut craft_anything_engine::workspace::Manifest| fields.fill(m);
             let created = match &draft.folder {
                 Some(folder) if attached => Workspace::open(folder),
-                Some(folder) => Workspace::create_at(folder, &name, &request, target, draft.existing),
-                None => Workspace::create(&projects_dir, &name, &request, target),
+                Some(folder) => Workspace::create_at_with(folder, &name, &request, target, draft.existing, fill),
+                None => Workspace::create_with(&projects_dir, &name, &request, target, fill),
             };
-            let mut ws = created.map_err(|e| e.for_people())?;
-            // A new project starts with the stack, asset budget and builder from Make; a folder
-            // that already held one keeps what the person set there.
-            rebuild::project::apply_new_project_fields(&mut ws, attached, engine.map(|b| b.stack()), budget, generate, draft.ai.as_deref())
-                .map_err(|e| e.for_people())?;
+            let ws = created.map_err(|e| e.for_people())?;
             let pictures = ws.add_references(&draft.pictures).err().map(|e| e.message);
             let feed = if attached { feed::for_display_with(&ws, delivery_notice) } else { Vec::new() };
             Ok(Done::Created { ws: Box::new(ws), request, backend, pictures, attached, feed })
@@ -940,7 +948,7 @@ const PLAN_SHOWN: &str = "plan-steps-shown";
 fn plan_divider(ui: &mut Ui, t: &Tokens, height: &mut Option<f32>, shown: f32) {
     let hint = tr("Drag to give the plan more or less room; double-click to reset");
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), egui::Sense::click_and_drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &hint));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, &hint));
     let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(&hint);
     let active = resp.hovered() || resp.dragged() || resp.has_focus();
     ui.painter().rect_filled(egui::Rect::from_center_size(rect.center(), Vec2::new(36.0, 3.0)), 2.0, if active { t.text_faint } else { t.card_border });
@@ -1026,7 +1034,7 @@ fn checklist(ui: &mut Ui, steps: &[PlanStep], t: &Tokens, began: Option<std::tim
                             // Sighted users get the warning marker above; screen readers
                             // get the status through the accessible label and the text.
                             let name = format!("{}: {}", s.text, tr("Stopped here"));
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
                             ui.label(RichText::new(tr("Stopped here")).size(theme::SMALL).color(t.warning));
                         }
                     });
@@ -1229,7 +1237,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // The feed gets what the prompt box leaves; the box grows with its text, so its height
         // is measured each frame and used on the next. It keeps a few lines even when a tall
         // composer needs the room, and the composer scrolls instead.
-        let comp_id = ui.id().with("project-composer-h");
+        let comp_id = ui.scope_id().with("project-composer-h");
         let text_id = comp_id.with("text-height");
         let comp_h = ui.data(|d| d.get_temp::<f32>(comp_id)).unwrap_or(110.0);
         let text_h = ui.data(|d| d.get_temp::<f32>(text_id)).unwrap_or_default();
@@ -1241,7 +1249,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let text_limit = room_for_feed_and_composer - min_feed - (comp_h - text_h);
         // A pinned plan's steps get what's left after everything else, so in a small window they
         // scroll instead of pushing the prompt box's controls out of sight.
-        let plan_shown = ui.data(|d| d.get_temp::<f32>(egui::Id::new(PLAN_SHOWN))).unwrap_or(PLAN_HEIGHT);
+        let plan_shown = ui.data(|d| d.get_temp::<f32>(egui::Id::unique(PLAN_SHOWN))).unwrap_or(PLAN_HEIGHT);
         let limits = Room { pane: available, text: text_limit, plan: (room_for_feed_and_composer - min_feed - (comp_h - plan_shown)).max(0.0) };
         let feed_h = (room_for_feed_and_composer - comp_h).max(min_feed);
         let rest = Vec2::new(width, feed_h);
@@ -1280,9 +1288,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // The layout regressions check the composer's own viewport, not only the window.
         ui.data_mut(|d| {
             d.insert_temp(text_id, r.inner);
-            d.insert_temp(egui::Id::new("project-feed-height"), feed_area.inner.inner_rect.height());
-            d.insert_temp(egui::Id::new("project-composer-clip"), r.inner_rect);
-            d.insert_temp(egui::Id::new("project-composer-content"), r.content_size.y);
+            d.insert_temp(egui::Id::unique("project-feed-height"), feed_area.inner.inner_rect.height());
+            d.insert_temp(egui::Id::unique("project-composer-clip"), r.inner_rect);
+            d.insert_temp(egui::Id::unique("project-composer-content"), r.content_size.y);
         });
     });
 }
@@ -1525,7 +1533,7 @@ fn steps(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool {
             };
             // Painted, so named for screen readers: "Build: Now".
             let name = if state.is_empty() { tr(s.label()) } else { format!("{}: {state}", tr(s.label())) };
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
             if !state.is_empty() {
                 let ink = if now || here { t.accent_ink } else { t.text_faint };
                 let g = widgets::label_galley(ui, &state, theme::CAPTION, ink);
@@ -1734,7 +1742,7 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
         ui,
         |ui| {
             // Each project's box keeps its own height and wrapping.
-            pop_out = crate::activity_box::inline(ui, run, egui::Id::new(("run_details", &root)));
+            pop_out = crate::activity_box::inline(ui, run, egui::Id::unique(("run_details", &root)));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("A command's output shows here when it finishes.")).color(t.text_faint).size(theme::CAPTION));
                 open_log = widgets::open_log_button(ui, &log);
@@ -2062,7 +2070,9 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
                 if widgets::primary(ui, "Allow once").clicked() {
                     out = Some((r.id.clone(), Answer { allow: Some(true), ..Default::default() }, tr("Allowed once")));
                 }
-                if widgets::secondary(ui, None, "Always for this project").clicked() {
+                // An approval with no kind of action (going past a spending limit) has nothing to
+                // remember for the project, so it's only allowed once.
+                if r.action.is_some() && widgets::secondary(ui, None, "Always for this project").clicked() {
                     out = Some((r.id.clone(), Answer { allow: Some(true), always: true, ..Default::default() }, tr("Allowed for this project")));
                 }
                 if widgets::secondary(ui, None, "Don't allow").clicked() {
@@ -2163,7 +2173,7 @@ fn check_card(app: &mut CraftApp, ui: &mut Ui, ctx: &egui::Context, ws: &Workspa
         }
         claims_list(ui, c, &t);
         // Several pages: each one's likeness; clicking one shows its pictures below.
-        let picked_id = egui::Id::new(("check-page", c.round));
+        let picked_id = egui::Id::unique(("check-page", c.round));
         let mut picked: usize = ui.data(|d| d.get_temp(picked_id)).unwrap_or(0);
         if c.pages.len() > 1 {
             picked = picked.min(c.pages.len() - 1);
@@ -2255,7 +2265,7 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
     if let Some(steps) = plan(&app.state.feed).filter(|p| running || p.iter().any(|s| s.status != PlanStatus::Done)) {
         let began = app.open_run().filter(|_| running).map(RebuildRun::started);
         let mut fold = false;
-        let shown_id = egui::Id::new(PLAN_SHOWN);
+        let shown_id = egui::Id::unique(PLAN_SHOWN);
         let mut height = app.state.plan_height;
         ui.allocate_ui(Vec2::new(width, 0.0), |ui| {
             let shown = ui.data(|d| d.get_temp::<f32>(shown_id)).unwrap_or(PLAN_HEIGHT);
